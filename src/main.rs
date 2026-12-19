@@ -55,21 +55,23 @@ async fn main() -> anyhow::Result<()> {
 
     let app = App::new(list.podcasts, list.folders, art_size)
         .with_speed(settings.speed)
-        .with_badges(settings.new_episode_badge);
+        .with_badges(settings.new_episode_badge)
+        .with_episode_images(settings.episode_images);
     let jobs = app.artwork_jobs();
 
     let client = Arc::new(client);
+    let picker = Arc::new(picker);
     let (tx, rx) = mpsc::unbounded_channel();
     let loader = tokio::spawn(artwork::load_all(
         client.clone(),
-        picker,
+        picker.clone(),
         art_size,
         jobs,
         tx,
     ));
 
     let mut terminal = ratatui::init();
-    let result = app.run(&mut terminal, rx, client, opts.audio).await;
+    let result = app.run(&mut terminal, rx, client, opts.audio, picker).await;
     ratatui::restore();
 
     loader.abort();

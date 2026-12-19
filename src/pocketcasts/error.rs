@@ -17,6 +17,9 @@ pub enum Error {
     #[error("the login token contains invalid characters")]
     InvalidToken,
 
+    #[error("the file is too large")]
+    TooLarge,
+
     #[error(transparent)]
     Middleware(anyhow::Error),
 }

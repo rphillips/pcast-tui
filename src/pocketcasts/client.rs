@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
@@ -9,9 +10,9 @@ use serde::{Serialize, de::DeserializeOwned};
 
 use super::auth::{Auth, Reauth};
 use super::episodes::{
-    self, ArchiveRequest, CatalogResponse, Episode, EpisodeProgressRequest, EpisodeRef,
-    EpisodeSyncRequest, EpisodeSyncResponse, NewRelease, NewReleasesResponse, PlayingStatus,
-    ShowNotesResponse,
+    self, ArchiveRequest, CatalogResponse, Episode, EpisodeImagesResponse, EpisodeProgressRequest,
+    EpisodeRef, EpisodeSyncRequest, EpisodeSyncResponse, NewRelease, NewReleasesResponse,
+    PlayingStatus, ShowNotesResponse,
 };
 use super::error::{Error, Result};
 use super::models::{ApiErrorBody, LoginResponse, PodcastList, PodcastListRequest};
@@ -152,6 +153,33 @@ impl Client {
         }
         let notes: ShowNotesResponse = check(resp).await?.json().await?;
         Ok(notes.show_notes.unwrap_or_default())
+    }
+
+    /// Links to the images of a podcast's episodes, by episode uuid. They're
+    /// on the publisher's servers, and many episodes have none.
+    pub async fn episode_images(&self, podcast_uuid: &str) -> Result<HashMap<String, String>> {
+        let url = format!("{}/mobile/show_notes/full/{podcast_uuid}", self.catalog_url);
+        let resp = self.http.get(url).send().await?;
+        if resp.status() == StatusCode::NOT_FOUND {
+            return Ok(HashMap::new());
+        }
+        let episodes: EpisodeImagesResponse = check(resp).await?.json().await?;
+        Ok(episodes.into_links())
+    }
+
+    /// Download an image from any server, unless it's larger than `limit`
+    /// bytes.
+    pub async fn download_image(&self, url: &str, limit: usize) -> Result<Vec<u8>> {
+        let request = self.http.get(url).header(ACCEPT, "image/*");
+        let mut resp = check(request.send().await?).await?;
+        let mut image = Vec::new();
+        while let Some(chunk) = resp.chunk().await? {
+            if image.len() + chunk.len() > limit {
+                return Err(Error::TooLarge);
+            }
+            image.extend_from_slice(&chunk);
+        }
+        Ok(image)
     }
 
     /// Save an episode's playback position (seconds) and played status to
@@ -471,6 +499,35 @@ mod tests {
         let requests = server.take_requests();
         assert_eq!(requests.len(), 4);
         assert!(requests.iter().all(|r| r.to == path && r.auth.is_none()));
+    }
+
+    #[tokio::test]
+    async fn episode_images_are_fetched_without_the_token() {
+        let (server, client) = start().await;
+        let path = "GET /mobile/show_notes/full/p";
+        let episodes = json!([
+            {"uuid": "a", "image": format!("{}/a.jpg", server.url), "show_notes": "x"},
+            {"uuid": "b"}, {"uuid": "c", "image": null}, {"uuid": "d", "image": ""}
+        ]);
+        server.reply(path, 200, json!({"podcast": {"episodes": episodes}}));
+        server.reply(path, 404, "");
+        server.reply(path, 500, "problem");
+        let links = client.episode_images("p").await.unwrap();
+        assert_eq!(links.len(), 1);
+        assert!(client.episode_images("p").await.unwrap().is_empty());
+        assert!(client.episode_images("p").await.is_err());
+
+        server.reply("GET /a.jpg", 200, "0123456789");
+        server.reply("GET /a.jpg", 404, "");
+        let image = client.download_image(&links["a"], 10).await.unwrap();
+        assert_eq!(image, b"0123456789");
+        assert!(client.download_image(&links["a"], 10).await.is_err());
+        server.reply("GET /b.jpg", 200, "0123456789");
+        let url = format!("{}/b.jpg", server.url);
+        let err = client.download_image(&url, 9).await.unwrap_err();
+        assert!(matches!(err, Error::TooLarge));
+        assert!(client.download_image("file:///etc/hosts", 9).await.is_err());
+        assert!(server.take_requests().iter().all(|r| r.auth.is_none()));
     }
 
     #[tokio::test]

@@ -22,6 +22,9 @@ password: ''
 
 # Mark covers of podcasts with a new episode with a dot: true or false.
 # new_episode_badge: true
+
+# Show images of single episodes, which come from the podcasts' own servers.
+# episode_images: true
 ";
 
 pub struct Settings {
@@ -29,6 +32,7 @@ pub struct Settings {
     pub password: String,
     pub speed: Speed,
     pub new_episode_badge: bool,
+    pub episode_images: bool,
 }
 
 #[derive(Default, Deserialize)]
@@ -38,6 +42,7 @@ struct Config {
     password: Option<String>,
     speed: Option<f64>,
     new_episode_badge: Option<bool>,
+    episode_images: Option<bool>,
 }
 
 /// The settings to use. `POCKETCASTS_EMAIL` and `POCKETCASTS_PASSWORD` take
@@ -80,6 +85,7 @@ fn load_from(
             password: password.clone(),
             speed: Speed::NORMAL,
             new_episode_badge: true,
+            episode_images: true,
         });
     }
 
@@ -106,6 +112,7 @@ fn load_from(
             .with_context(|| missing("password"))?,
         speed,
         new_episode_badge: config.new_episode_badge.unwrap_or(true),
+        episode_images: config.episode_images.unwrap_or(true),
     })
 }
 
@@ -302,5 +309,17 @@ mod tests {
         }
         config.write("new_episode_badge: maybe\n");
         assert!(badge().is_err());
+    }
+
+    #[test]
+    fn episode_images_can_be_turned_off() {
+        let config = TempConfig::new("images");
+        let login = |name: &str| Some(name.to_string());
+        let images = || load_from(login, Some(config.path())).map(|s| s.episode_images);
+        assert!(images().unwrap()); // no file
+        for (text, on) in [("email: a\n", true), ("episode_images: false\n", false)] {
+            config.write(text);
+            assert_eq!(images().unwrap(), on, "{text}");
+        }
     }
 }

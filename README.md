@@ -145,6 +145,20 @@ with them off, add this to the config file:
 new_episode_badge: false
 ```
 
+### Episode images
+
+Many episodes have an image of their own. The episode list and an episode's page
+show it instead of the podcast's cover, if the terminal is at least 70 columns
+wide.
+
+These images come from the podcast's own servers, which can see your IP address,
+as they can when you play an episode. To only use covers from Pocket Casts, add
+this to the config file:
+
+```yaml
+episode_images: false
+```
+
 ### Keys
 
 Press `?` in the app to see the keys for the current view.

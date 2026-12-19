@@ -9,14 +9,13 @@ use ratatui::{
     text::{Line, Span},
     widgets::{Block, BorderType, Cell, Paragraph, Row, Table, TableState, Wrap},
 };
-use ratatui_image::Image;
 
 use super::playback::up_next_episode;
-use super::{App, Art, EpisodeLoad};
+use super::{App, EpisodeLoad, render_art};
 use pcast_tui::pocketcasts::{Episode, PlayingStatus, Podcast};
 
 /// Below this body width the details panel is dropped.
-const MIN_WIDTH_FOR_DETAILS: u16 = 70;
+pub(super) const MIN_WIDTH_FOR_DETAILS: u16 = 70;
 /// Where the podcast goes in a table that shows it.
 const PODCAST_COLUMN: usize = 4;
 
@@ -97,6 +96,8 @@ impl App {
             }
             KeyCode::Char('r') => {
                 let podcast = screen.podcast;
+                let uuid = &self.podcasts[podcast].podcast.uuid;
+                self.episode_art.refresh(uuid);
                 self.fetch_episodes(podcast);
             }
             _ => {}
@@ -141,6 +142,10 @@ impl App {
                 Constraint::Fill(1),
             ])
             .areas(area);
+            let uuid = self.podcasts[podcast].podcast.uuid.clone();
+            if let Some(episode) = self.selected_episode().map(|e| e.uuid.clone()) {
+                self.episode_art.show(&uuid, &episode);
+            }
             self.render_details(f, details, podcast);
             list
         } else {
@@ -165,12 +170,10 @@ impl App {
         ])
         .areas(inner);
 
-        if let Art::Ready(cover) = &entry.art {
-            let proto = &cover.plain;
-            let size = proto.size();
-            let x = art_area.x + art_area.width.saturating_sub(size.width) / 2;
-            let rect = Rect::new(x, art_area.y, size.width, size.height).intersection(art_area);
-            f.render_widget(Image::new(proto), rect);
+        // The podcast's cover if none is selected.
+        let episode = self.selected_episode().map_or("", |e| e.uuid.as_str());
+        if let Some(art) = self.episode_image(&entry.podcast.uuid, episode) {
+            render_art(f, art_area, art);
         }
 
         let p = &entry.podcast;

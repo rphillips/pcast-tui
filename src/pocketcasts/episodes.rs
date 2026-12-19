@@ -78,6 +78,38 @@ pub(crate) struct ShowNotesResponse {
     pub show_notes: Option<String>,
 }
 
+// ---- Images (public: GET podcast-api.pocketcasts.com/mobile/show_notes/full/{uuid}) ----
+
+/// A podcast's episodes with their show notes, transcripts and images, of
+/// which only the images are used here.
+#[derive(Deserialize)]
+pub(crate) struct EpisodeImagesResponse {
+    podcast: EpisodeImages,
+}
+
+#[derive(Deserialize)]
+struct EpisodeImages {
+    #[serde(default)]
+    episodes: Vec<EpisodeImage>,
+}
+
+#[derive(Deserialize)]
+struct EpisodeImage {
+    uuid: String,
+    #[serde(default)]
+    image: Option<String>,
+}
+
+impl EpisodeImagesResponse {
+    /// Links by episode uuid.
+    pub(crate) fn into_links(self) -> HashMap<String, String> {
+        let episodes = self.podcast.episodes.into_iter();
+        episodes
+            .filter_map(|e| Some((e.uuid, e.image.filter(|url| !url.is_empty())?)))
+            .collect()
+    }
+}
+
 // ---- New releases (POST /user/new_releases, with an empty object) ----
 
 #[derive(Deserialize)]
