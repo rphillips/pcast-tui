@@ -7,7 +7,9 @@
 #   - a macOS binary for Apple silicon
 #
 # Every run uploads the binaries as workflow artifacts. Pushing a `v*` tag
-# also attaches them to a GitHub release for that tag.
+# also attaches them to the GitHub release for that tag, creating it unless
+# it's there already (as it is when the tag was made by drafting a release on
+# the website).
 
 name: build
 
@@ -158,11 +160,15 @@ jobs:
           path: dist
           merge-multiple: true
 
-      - name: Create release
+      - name: Publish to the release
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
         run: |
-          gh release create "$GITHUB_REF_NAME" dist/* \
-            --repo "$GITHUB_REPOSITORY" \
-            --title "$GITHUB_REF_NAME" \
-            --generate-notes
+          if gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" dist/* --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" dist/* \
+              --title "$GITHUB_REF_NAME" \
+              --generate-notes
+          fi
