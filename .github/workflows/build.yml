@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: MPL-2.0
 #
 # Builds release binaries:
 #   - static musl Linux binaries for x86_64 and aarch64 (cross-compiled with

@@ -74,7 +74,7 @@ impl App {
                 ("r", "Retry loading the show notes"),
             ];
             ("Episode", keys)
-        } else if self.up_next_screen.is_some() {
+        } else if self.up_next.screen.is_some() {
             let reorder = ("Shift+↑ ↓ or K J", "Move the episode up or down");
             let keys = vec![MOVE, PAGE, PLAY, INFO, reorder, UNQUEUE, ARCHIVE, REFRESH];
             ("Up Next", keys)
@@ -116,7 +116,7 @@ impl App {
 
     /// The keys that work in every view.
     fn general_shortcuts(&self) -> Vec<Shortcut> {
-        let in_up_next = self.up_next_screen.is_some();
+        let in_up_next = self.up_next.screen.is_some();
         let in_new_releases = !in_up_next && self.new_releases.screen.is_some();
         let on_grid = self.on_grid();
 

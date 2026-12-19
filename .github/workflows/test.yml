@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: MPL-2.0
 #
 # Runs the tests on each platform that has its own audio code. On Linux that
 # includes the test that plays through a real mpv. The test that needs an

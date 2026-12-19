@@ -125,7 +125,7 @@ impl App {
         };
         let (queued, title) = (info.episode.clone(), info.podcast_title.clone());
         match (self.info_episode().cloned(), &queued.podcast) {
-            (Some(episode), Some(podcast)) if self.up_next_screen.is_none() => {
+            (Some(episode), Some(podcast)) if self.up_next.screen.is_none() => {
                 self.play_episode(podcast, &title, &episode);
             }
             _ => self.up_next_play(queued),
@@ -233,7 +233,7 @@ impl App {
             facts.push(published.get(..10).unwrap_or(published).to_string().into());
         }
         let episode = self.info_episode();
-        let progress = self.up_next_progress.get(&info.episode.uuid);
+        let progress = self.up_next.progress.get(&info.episode.uuid);
         let duration = match episode {
             Some(episode) => episode.duration,
             None => progress.and_then(|p| p.duration),

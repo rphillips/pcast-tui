@@ -202,3 +202,7 @@ cargo fmt --all --check
 For pull requests and pushes to `main`, CI runs the tests on Linux, Windows and
 macOS and builds the release binaries. Pushing a `v*` tag publishes the binaries
 as a GitHub release.
+
+## License
+
+[Mozilla Public License 2.0](LICENSE.md)
