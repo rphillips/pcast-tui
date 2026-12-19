@@ -3,6 +3,7 @@
 
 mod archive;
 mod episodes;
+mod help;
 mod new_releases;
 mod playback;
 mod up_next;
@@ -25,6 +26,7 @@ use tokio::sync::mpsc::{self, UnboundedReceiver};
 use crate::artwork::{FOLDER_COVERS, Job, Loaded, Target};
 use crate::player::{self, AudioBackend, BackendKind, PlayerEvent, Speed};
 use archive::{Archive, archive_worker, send_archive};
+use help::HelpScreen;
 use new_releases::NewReleases;
 use pcast_tui::pocketcasts::{Client, Episode, Folder, Podcast, UpNextChange, UpNextProgress};
 use playback::{NowPlaying, PlayerRequest, ProgressUpdate};
@@ -112,6 +114,8 @@ pub struct App {
     archive: Archive,
     up_next: UpNextState,
     up_next_screen: Option<UpNextScreen>,
+    /// The shortcuts of the view above, shown in its place.
+    help: Option<HelpScreen>,
     /// Up Next edits for the run loop to send.
     up_next_changes: Vec<UpNextChange>,
     /// Ask the server for the queue even without changes (startup, `r`).
@@ -200,14 +204,17 @@ fn move_in_list(key: KeyCode, selected: &mut usize, page: usize, last: usize) ->
 }
 
 /// The longest help text that leaves room in the footer for what's selected,
-/// and its width.
-fn fitting_help<'a>(area: Rect, texts: &[&'a str]) -> (&'a str, u16) {
-    const INFO_WIDTH: u16 = 30;
-    texts
+/// and its width. All of them mention `?`, which shows the rest.
+fn fitting_help(area: Rect, texts: &[&str]) -> (String, u16) {
+    const INFO_WIDTH: u16 = 28;
+    let width = |text: &str| text.chars().count() as u16;
+    let help = texts
         .iter()
-        .map(|&text| (text, text.chars().count() as u16))
-        .find(|(_, width)| area.width >= width + INFO_WIDTH)
-        .unwrap_or_default()
+        .map(|text| format!("{text}· ? help "))
+        .find(|text| area.width >= width(text) + INFO_WIDTH)
+        .unwrap_or_else(|| " ? help ".into());
+    let width = width(&help);
+    (help, width)
 }
 
 /// Number of rows that makes `ART_COLS` columns square in pixels.
@@ -295,6 +302,7 @@ impl App {
             archive: Archive::default(),
             up_next: UpNextState::Loading,
             up_next_screen: None,
+            help: None,
             up_next_changes: Vec::new(),
             up_next_refresh: true,
             up_next_last_request: 0,
@@ -602,6 +610,9 @@ impl App {
     }
 
     fn leave(&mut self) {
+        if self.help.take().is_some() {
+            return;
+        }
         if self.up_next_screen.take().is_some() {
             return;
         }
@@ -622,12 +633,16 @@ impl App {
         // Resize events need no handling: the next draw relays out the grid.
     }
 
+    /// Whether the view is the cover grid, of everything or of a folder.
+    fn on_grid(&self) -> bool {
+        self.up_next_screen.is_none()
+            && self.new_releases.screen.is_none()
+            && self.episode_screen.is_none()
+    }
+
     fn handle_key(&mut self, key: KeyEvent) {
         // On the cover grid the plain arrows move the selection.
-        let on_grid = self.up_next_screen.is_none()
-            && self.new_releases.screen.is_none()
-            && self.episode_screen.is_none();
-        let skips = !on_grid || key.modifiers.contains(KeyModifiers::SHIFT);
+        let skips = !self.on_grid() || key.modifiers.contains(KeyModifiers::SHIFT);
         match key.code {
             KeyCode::Left if skips => self.skip(playback::SKIP_BACK_SECS),
             KeyCode::Right if skips => self.skip(playback::SKIP_AHEAD_SECS),
@@ -640,8 +655,16 @@ impl App {
             KeyCode::Char(']') => self.set_speed(self.speed.faster()),
             KeyCode::Char('[') => self.set_speed(self.speed.slower()),
             KeyCode::Char('\\') => self.set_speed(Speed::NORMAL),
-            KeyCode::Char('u') => self.toggle_up_next_screen(),
-            KeyCode::Char('N') => self.toggle_new_releases_screen(),
+            KeyCode::Char('?') => self.toggle_help(),
+            KeyCode::Char('u') => {
+                self.help = None;
+                self.toggle_up_next_screen();
+            }
+            KeyCode::Char('N') => {
+                self.help = None;
+                self.toggle_new_releases_screen();
+            }
+            _ if self.help.is_some() => self.handle_help_key(key),
             _ if self.up_next_screen.is_some() => self.handle_up_next_key(key),
             _ if self.new_releases.screen.is_some() => self.handle_new_releases_key(key),
             _ if self.episode_screen.is_some() => self.handle_episode_key(key),
@@ -685,7 +708,10 @@ impl App {
 
         self.render_header(f, header);
         self.render_now_playing(f, now_playing);
-        if self.up_next_screen.is_some() {
+        if self.help.is_some() {
+            self.render_help(f, body);
+            self.render_help_footer(f, footer);
+        } else if self.up_next_screen.is_some() {
             self.render_up_next(f, body);
             self.render_up_next_footer(f, footer);
         } else if self.new_releases.screen.is_some() {
@@ -2000,9 +2026,11 @@ mod tests {
             let mut app = episodes_and_queue();
             let screen = format!("{}", draw(&mut app, width, 24).backend());
             assert!(screen.contains("n next · e last · x unqueue"), "{screen}");
+            assert!(screen.contains("? help"), "{screen}");
             press(&mut app, KeyCode::Char('u'));
             let screen = format!("{}", draw(&mut app, width, 24).backend());
             assert!(screen.contains("x remove"), "{screen}");
+            assert!(screen.contains("? help"), "{screen}");
         }
     }
 
@@ -2346,5 +2374,76 @@ mod tests {
         assert!(!clock(&mut app).contains("x  0:00"));
         let set = |speed| PlayerRequest::SetSpeed(Speed::new(speed).unwrap());
         assert_eq!(requests(&mut app), [set(1.3), set(1.2), set(1.0)]);
+    }
+
+    #[test]
+    fn help_lists_the_keys_of_the_view() {
+        let mut app = library();
+        server_queue(&mut app, vec![queued("now", "uuid-0")]);
+        // Opens the help, which fits a standard terminal, and closes it.
+        let help = |app: &mut App| {
+            press(app, KeyCode::Char('?'));
+            let screen = format!("{}", draw(app, 80, 24).backend());
+            assert!(screen.contains("Keyboard shortcuts"), "{screen}");
+            assert!(screen.contains("Queued now"), "{screen}");
+            assert!(!screen.contains("scroll"), "{screen}");
+            assert!(screen.contains("Quit"), "{screen}");
+            press(app, KeyCode::Char('?'));
+            assert!(app.help.is_none());
+            screen
+        };
+        let grid = help(&mut app);
+        assert!(grid.contains("Open the podcast or folder") && grid.contains("Shift+← →"));
+        assert!(!grid.contains("Go back") && !grid.contains("Archive"));
+
+        press(&mut app, KeyCode::Enter);
+        app.apply_episodes(loaded(0));
+        let episodes = help(&mut app);
+        assert!(episodes.contains("Show archived episodes") && episodes.contains("Go back"));
+        assert!(!episodes.contains("Shift+"));
+        press(&mut app, KeyCode::Char('A'));
+        assert!(help(&mut app).contains("Hide archived episodes"));
+
+        press(&mut app, KeyCode::Char('N'));
+        assert!(help(&mut app).contains("Close New Releases"));
+        press(&mut app, KeyCode::Char('u'));
+        let up_next = help(&mut app);
+        assert!(up_next.contains("Shift+↑ ↓ or K J") && up_next.contains("Close Up Next"));
+        assert!(up_next.contains("Show New Releases"));
+    }
+
+    #[test]
+    fn keys_while_the_help_is_open() {
+        let mut app = episodes_and_queue();
+        press(&mut app, KeyCode::Char('?'));
+        // The hidden view is left alone.
+        for key in ['a', 'n', 'x', 'A'] {
+            press(&mut app, KeyCode::Char(key));
+        }
+        press(&mut app, KeyCode::Enter);
+        press(&mut app, KeyCode::Down);
+        assert!(changes(&mut app).is_empty() && send_archives(&mut app).is_empty());
+        assert!(requests(&mut app).is_empty());
+        assert_eq!(app.episode_screen.as_ref().unwrap().selected, 0);
+        // Playback keys still work.
+        press(&mut app, KeyCode::Char(']'));
+        assert_eq!(requests(&mut app).len(), 1);
+
+        // It scrolls in a small window.
+        let screen = format!("{}", draw(&mut app, 80, 12).backend());
+        assert!(screen.contains("↑↓ scroll") && !screen.contains("Quit"));
+        press(&mut app, KeyCode::End);
+        let screen = format!("{}", draw(&mut app, 80, 12).backend());
+        assert!(screen.contains("Quit"), "{screen}");
+        for (w, h) in [(1, 1), (10, 3), (20, 5)] {
+            draw(&mut app, w, h);
+        }
+
+        // Esc only closes the help; u goes straight to Up Next.
+        press(&mut app, KeyCode::Esc);
+        assert!(app.help.is_none() && app.episode_screen.is_some());
+        press(&mut app, KeyCode::Char('?'));
+        press(&mut app, KeyCode::Char('u'));
+        assert!(app.help.is_none() && app.up_next_screen.is_some());
     }
 }

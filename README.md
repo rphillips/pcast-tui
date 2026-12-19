@@ -133,8 +133,11 @@ get a rougher version drawn with block characters.
 
 ### Keys
 
+Press `?` in the app to see the keys for the current view.
+
 | Key | Action |
 |---|---|
+| `?` | Show or close the keyboard shortcuts |
 | Arrows or `h` `j` `k` `l` | Move |
 | `PgUp` `PgDn` `Home` `End` `g` `G` | Move by page, or to the first or last item |
 | `Enter` | Open a folder or podcast, or play an episode |

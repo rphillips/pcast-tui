@@ -383,9 +383,10 @@ impl App {
             area,
             &[
                 " Shift+↑↓/K J reorder · Enter play · x remove · a archive · Space pause · ←→ skip · [ ] speed · r refresh · u/Esc back ",
-                " Shift+↑↓/K J reorder · Enter play · x remove · a archive · Space pause · ←→ skip · r refresh · u/Esc back ",
+                " Shift+↑↓/K J reorder · Enter play · x remove · a archive · Space pause · ←→ skip · u/Esc back ",
                 " Shift+↑↓ reorder · Enter play · x remove · a archive · Space pause · u/Esc back ",
                 " Enter play · x remove · a archive · u/Esc back ",
+                " Enter play · x remove · a archive ",
             ],
         );
         let [info_area, help_area] =
