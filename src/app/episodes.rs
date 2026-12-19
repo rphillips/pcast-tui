@@ -13,10 +13,12 @@ use ratatui_image::Image;
 
 use super::playback::up_next_episode;
 use super::{App, Art, EpisodeLoad};
-use pcast_tui::pocketcasts::{Episode, PlayingStatus};
+use pcast_tui::pocketcasts::{Episode, PlayingStatus, Podcast};
 
 /// Below this body width the details panel is dropped.
 const MIN_WIDTH_FOR_DETAILS: u16 = 70;
+/// Where the podcast goes in a table that shows it.
+const PODCAST_COLUMN: usize = 4;
 
 impl App {
     /// Episodes on screen, honouring the archived filter.
@@ -44,21 +46,16 @@ impl App {
             return;
         };
         let last = len.saturating_sub(1);
-        let page = screen.page.max(1);
-        let sel = &mut screen.selected;
-
+        if super::move_in_list(key.code, &mut screen.selected, screen.page, last) {
+            return;
+        }
         match key.code {
-            KeyCode::Up | KeyCode::Char('k') => *sel = sel.saturating_sub(1),
-            KeyCode::Down | KeyCode::Char('j') => *sel = (*sel + 1).min(last),
-            KeyCode::PageUp => *sel = sel.saturating_sub(page),
-            KeyCode::PageDown => *sel = (*sel + page).min(last),
-            KeyCode::Home | KeyCode::Char('g') => *sel = 0,
-            KeyCode::End | KeyCode::Char('G') => *sel = last,
             KeyCode::Char('A') => self.toggle_archived(),
             KeyCode::Enter => {
                 let podcast = screen.podcast;
                 if let Some(episode) = self.selected_episode().cloned() {
-                    self.play_episode(podcast, &episode);
+                    let Podcast { uuid, title, .. } = self.podcasts[podcast].podcast.clone();
+                    self.play_episode(&uuid, &title, &episode);
                 }
             }
             KeyCode::Char(key @ ('n' | 'e')) => {
@@ -72,6 +69,13 @@ impl App {
             KeyCode::Char('x') => {
                 if let Some(uuid) = self.selected_episode().map(|e| e.uuid.clone()) {
                     self.up_next_drop(&uuid);
+                }
+            }
+            KeyCode::Char('a') => {
+                let podcast = self.podcasts[screen.podcast].podcast.uuid.clone();
+                if let Some(episode) = self.selected_episode() {
+                    let (uuid, archived) = (episode.uuid.clone(), episode.archived);
+                    self.set_archived(&podcast, &uuid, !archived);
                 }
             }
             KeyCode::Char('r') => {
@@ -241,35 +245,10 @@ impl App {
             .into_iter()
             .map(|ep| {
                 let playing = playing == Some(ep.uuid.as_str());
-                episode_row(ep, playing, self.up_next_position(&ep.uuid))
+                episode_row(ep, None, playing, self.up_next_position(&ep.uuid))
             })
             .collect();
-        let table = Table::new(
-            rows,
-            [
-                Constraint::Length(1),
-                Constraint::Length(1),
-                Constraint::Length(4),
-                Constraint::Length(10),
-                Constraint::Fill(1),
-                Constraint::Length(11),
-            ],
-        )
-        .header(
-            Row::new([
-                Cell::from(""),
-                Cell::from(""),
-                Cell::from("Next"),
-                Cell::from("Published"),
-                Cell::from("Title"),
-                Cell::from(Line::from("Length").right_aligned()),
-            ])
-            .style(Style::new().dark_gray().add_modifier(Modifier::BOLD)),
-        )
-        .column_spacing(1)
-        .row_highlight_style(Style::new().fg(Color::Black).bg(Color::Yellow))
-        .highlight_symbol("▶ ");
-
+        let table = episode_table(rows, false);
         let mut state = TableState::default()
             .with_offset(offset)
             .with_selected(Some(selected));
@@ -288,31 +267,68 @@ impl App {
             .as_ref()
             .is_some_and(|s| s.show_archived);
         let archived = if show_archived { "hide" } else { "show" };
+        let archive = match self.selected_episode() {
+            Some(episode) if episode.archived => "unarchive",
+            _ => "archive",
+        };
         let full = format!(
-            " ↑↓ move · Enter play · n next · e last · x unqueue · Space pause · ←→ skip · A {archived} archived · r refresh · u up next · Esc back · q quit "
+            " ↑↓ move · Enter play · n next · e last · x unqueue · a {archive} · Space pause · ←→ skip · A {archived} archived · r refresh · u up next · Esc back · q quit "
         );
         let short = format!(
-            " Enter play · n next · e last · x unqueue · A {archived} archived · u up next · Esc back "
+            " Enter play · n next · e last · x unqueue · a {archive} · A {archived} archived · u up next · Esc back "
         );
-        let (help, help_w) = super::fitting_help(
-            area,
-            &[&full, &short, " n next · e last · x unqueue · Esc back "],
-        );
+        let shorter = format!(" n next · e last · x unqueue · a {archive} ");
+        let (help, help_w) = super::fitting_help(area, &[&full, &short, &shorter]);
         let [info_area, help_area] =
             Layout::horizontal([Constraint::Fill(1), Constraint::Length(help_w)]).areas(area);
 
         if let Some(ep) = self.selected_episode() {
-            let mut spans = vec![Span::raw(" "), ep.title.as_str().bold()];
-            if let Some(remaining) = ep.remaining() {
-                spans.push(format!(" — {} left", fmt_duration(remaining)).yellow());
-            }
-            if let Some(err) = &self.up_next_error {
-                spans = vec![format!(" ⚠ Up Next not synced: {err}").red()];
+            let mut spans = episode_info(ep);
+            if let Some(warning) = self.save_warning() {
+                spans = vec![warning.red()];
             }
             f.render_widget(Line::from(spans), info_area);
         }
         f.render_widget(Line::from(help).dark_gray().right_aligned(), help_area);
     }
+}
+
+/// A table of `episode_row`s.
+pub(super) fn episode_table(rows: Vec<Row>, with_podcast: bool) -> Table {
+    let mut widths = vec![
+        Constraint::Length(1),
+        Constraint::Length(1),
+        Constraint::Length(4),
+        Constraint::Length(10),
+        Constraint::Fill(1),
+        Constraint::Length(11),
+    ];
+    let mut header = vec![
+        Cell::from(""),
+        Cell::from(""),
+        Cell::from("Next"),
+        Cell::from("Published"),
+        Cell::from("Title"),
+        Cell::from(Line::from("Length").right_aligned()),
+    ];
+    if with_podcast {
+        widths.insert(PODCAST_COLUMN, Constraint::Percentage(25));
+        header.insert(PODCAST_COLUMN, Cell::from("Podcast"));
+    }
+    Table::new(rows, widths)
+        .header(Row::new(header).style(Style::new().dark_gray().add_modifier(Modifier::BOLD)))
+        .column_spacing(1)
+        .row_highlight_style(Style::new().fg(Color::Black).bg(Color::Yellow))
+        .highlight_symbol("▶ ")
+}
+
+/// The title and time left, for the footer.
+pub(super) fn episode_info(ep: &Episode) -> Vec<Span<'_>> {
+    let mut spans = vec![Span::raw(" "), ep.title.as_str().bold()];
+    if let Some(remaining) = ep.remaining() {
+        spans.push(format!(" — {} left", fmt_duration(remaining)).yellow());
+    }
+    spans
 }
 
 fn status_icon(status: PlayingStatus) -> Span<'static> {
@@ -324,7 +340,13 @@ fn status_icon(status: PlayingStatus) -> Span<'static> {
 }
 
 /// `queued` is the episode's place in Up Next, where 0 is the current one.
-fn episode_row(ep: &Episode, playing: bool, queued: Option<usize>) -> Row<'_> {
+/// Lists of more than one podcast show which it is.
+pub(super) fn episode_row<'a>(
+    ep: &'a Episode,
+    podcast: Option<&'a str>,
+    playing: bool,
+    queued: Option<usize>,
+) -> Row<'a> {
     let date = ep
         .published
         .as_deref()
@@ -347,7 +369,7 @@ fn episode_row(ep: &Episode, playing: bool, queued: Option<usize>) -> Row<'_> {
         Style::new()
     };
 
-    Row::new([
+    let mut cells = vec![
         Cell::from(if playing {
             "♪".green().bold()
         } else {
@@ -366,8 +388,12 @@ fn episode_row(ep: &Episode, playing: bool, queued: Option<usize>) -> Row<'_> {
         Cell::from(date),
         Cell::from(Line::from(title)),
         Cell::from(Line::from(length).right_aligned()),
-    ])
-    .style(style)
+    ];
+    if let Some(podcast) = podcast {
+        let cell = Cell::from(podcast).style(Style::new().dark_gray());
+        cells.insert(PODCAST_COLUMN, cell);
+    }
+    Row::new(cells).style(style)
 }
 
 /// "1h 03m", "52m" or "45s".

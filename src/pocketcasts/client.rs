@@ -9,8 +9,8 @@ use serde::{Serialize, de::DeserializeOwned};
 
 use super::auth::{Auth, Reauth};
 use super::episodes::{
-    self, CatalogResponse, Episode, EpisodeProgressRequest, EpisodeSyncRequest,
-    EpisodeSyncResponse, PlayingStatus,
+    self, ArchiveRequest, CatalogResponse, Episode, EpisodeProgressRequest, EpisodeRef,
+    EpisodeSyncRequest, EpisodeSyncResponse, NewRelease, NewReleasesResponse, PlayingStatus,
 };
 use super::error::{Error, Result};
 use super::models::{ApiErrorBody, LoginResponse, PodcastList, PodcastListRequest};
@@ -126,6 +126,14 @@ impl Client {
         Ok(episodes::merge(catalog.podcast.episodes, sync.episodes))
     }
 
+    /// Recent episodes of all subscribed podcasts, newest first.
+    pub async fn new_releases(&self) -> Result<Vec<NewRelease>> {
+        let response: NewReleasesResponse = self
+            .post("/user/new_releases", &serde_json::json!({}))
+            .await?;
+        Ok(response.into_releases())
+    }
+
     /// Save an episode's playback position (seconds) and played status to
     /// the user's account, as the official apps do while playing.
     pub async fn update_episode_progress(
@@ -145,6 +153,25 @@ impl Client {
         };
         // The response body carries nothing the apps use; only success matters.
         self.send_post("/sync/update_episode", &body).await?;
+        Ok(())
+    }
+
+    /// Archive an episode, or unarchive it.
+    pub async fn set_archived(
+        &self,
+        episode_uuid: &str,
+        podcast_uuid: &str,
+        archived: bool,
+    ) -> Result<()> {
+        let body = ArchiveRequest {
+            episodes: [EpisodeRef {
+                uuid: episode_uuid,
+                podcast: podcast_uuid,
+            }],
+            archive: archived,
+        };
+        self.send_post("/sync/update_episodes_archive", &body)
+            .await?;
         Ok(())
     }
 
