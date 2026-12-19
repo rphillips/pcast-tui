@@ -1,0 +1,16 @@
+version: 2
+updates:
+  - package-ecosystem: "cargo"
+    directory: "/"            # where Cargo.toml lives (workspace root for workspaces)
+    schedule:
+      interval: "weekly"      # daily | weekly | monthly
+    open-pull-requests-limit: 10
+    groups:                   # optional: one PR for minor/patch bumps instead of many
+      cargo-minor-patch:
+        update-types: ["minor", "patch"]
+
+  # Optional: also keep your GitHub Actions versions current
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
