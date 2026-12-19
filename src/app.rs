@@ -176,6 +176,17 @@ async fn up_next_worker(
     }
 }
 
+/// The longest help text that leaves room in the footer for what's selected,
+/// and its width.
+fn fitting_help<'a>(area: Rect, texts: &[&'a str]) -> (&'a str, u16) {
+    const INFO_WIDTH: u16 = 30;
+    texts
+        .iter()
+        .map(|&text| (text, text.chars().count() as u16))
+        .find(|(_, width)| area.width >= width + INFO_WIDTH)
+        .unwrap_or_default()
+}
+
 /// Number of rows that makes `ART_COLS` columns square in pixels.
 pub fn art_size(font_width: u16, font_height: u16) -> Size {
     let px = f32::from(ART_COLS) * f32::from(font_width.max(1));
@@ -1831,5 +1842,176 @@ mod tests {
         assert!(saved(&mut app).is_empty());
         app.apply_player_event(PlayerEvent::Position(start + 90));
         assert_eq!(saved(&mut app).len(), 1);
+    }
+
+    /// The kind and episode of each queue edit waiting to be sent.
+    fn changes(app: &mut App) -> Vec<(&'static str, String)> {
+        std::mem::take(&mut app.up_next_changes)
+            .into_iter()
+            .map(|change| match change {
+                UpNextChange::PlayNow(e) => ("now", e.uuid),
+                UpNextChange::PlayNext(e) => ("next", e.uuid),
+                UpNextChange::PlayLast(e) => ("last", e.uuid),
+                UpNextChange::Remove(e) => ("remove", e.uuid),
+                UpNextChange::Replace(_) => ("replace", String::new()),
+            })
+            .collect()
+    }
+
+    /// The first podcast's episodes on screen, with two others queued.
+    fn episodes_and_queue() -> App {
+        let mut app = library();
+        press(&mut app, KeyCode::Enter);
+        app.apply_episodes(loaded(0));
+        server_queue(
+            &mut app,
+            vec![queued("now", "uuid-1"), queued("a", "uuid-2")],
+        );
+        app
+    }
+
+    #[test]
+    fn episodes_are_added_to_up_next() {
+        let mut app = episodes_and_queue();
+        let first = app.selected_episode().unwrap().uuid.clone();
+        press(&mut app, KeyCode::Char('n'));
+        assert_eq!(queue_uuids(&app), ["now", &first, "a"]);
+        press(&mut app, KeyCode::Down);
+        let second = app.selected_episode().unwrap().uuid.clone();
+        press(&mut app, KeyCode::Char('e'));
+        assert_eq!(queue_uuids(&app), ["now", &first, "a", &second]);
+        assert_eq!(app.up_next_list()[3].podcast.as_deref(), Some("uuid-0"));
+        let screen = format!("{}", draw(&mut app, 200, 30).backend());
+        assert!(screen.contains("e last · x unqueue"), "{screen}");
+        let place = |uuid: &str| app.up_next_position(uuid);
+        assert_eq!((place(&first), place(&second)), (Some(1), Some(3)));
+
+        // Adding it again moves it, and x takes it off.
+        press(&mut app, KeyCode::Char('n'));
+        assert_eq!(queue_uuids(&app), ["now", &second, &first, "a"]);
+        press(&mut app, KeyCode::Char('x'));
+        press(&mut app, KeyCode::Char('x')); // no longer there
+        assert_eq!(queue_uuids(&app), ["now", &first, "a"]);
+        assert_eq!(
+            changes(&mut app),
+            [
+                ("next", first),
+                ("last", second.clone()),
+                ("next", second.clone()),
+                ("remove", second)
+            ]
+        );
+        // None of it disturbs the current episode.
+        assert_eq!(app.playing_uuid(), Some("now"));
+        assert!(requests(&mut app).is_empty());
+    }
+
+    #[test]
+    fn queue_keys_are_in_the_help_at_any_usual_width() {
+        for width in [80, 100, 120, 200] {
+            let mut app = episodes_and_queue();
+            let screen = format!("{}", draw(&mut app, width, 24).backend());
+            assert!(screen.contains("n next · e last · x unqueue"), "{screen}");
+            press(&mut app, KeyCode::Char('u'));
+            let screen = format!("{}", draw(&mut app, width, 24).backend());
+            assert!(screen.contains("x remove"), "{screen}");
+        }
+    }
+
+    #[test]
+    fn the_playing_episode_is_not_queued_again() {
+        let mut app = episodes_and_queue();
+        press(&mut app, KeyCode::Enter);
+        let playing = app.playing_uuid().unwrap().to_string();
+        changes(&mut app);
+        press(&mut app, KeyCode::Char('n'));
+        press(&mut app, KeyCode::Char('e'));
+        assert_eq!(queue_uuids(&app), [&playing, "now", "a"]);
+        assert!(changes(&mut app).is_empty());
+    }
+
+    #[test]
+    fn adding_to_an_empty_queue_makes_it_current() {
+        let mut app = episodes_and_queue();
+        app.now_playing = None;
+        server_queue(&mut app, vec![]);
+        press(&mut app, KeyCode::Char('e'));
+        assert_eq!(app.up_next_list().len(), 1);
+        assert_eq!(play_state(&app), Some(playback::PlayState::Ready));
+        assert!(requests(&mut app).is_empty(), "doesn't play by itself");
+    }
+
+    #[test]
+    fn adding_before_the_queue_loads_waits_for_the_server() {
+        let mut app = library();
+        press(&mut app, KeyCode::Enter);
+        app.apply_episodes(loaded(0));
+        press(&mut app, KeyCode::Char('n'));
+        assert!(matches!(app.up_next, UpNextState::Loading));
+        assert_eq!(changes(&mut app).len(), 1);
+    }
+
+    #[test]
+    fn x_removes_from_the_up_next_screen() {
+        let mut app = library();
+        app.apply_episodes(loaded(0));
+        app.apply_episodes(loaded(1));
+        server_queue(
+            &mut app,
+            vec![
+                queued("now", "uuid-0"),
+                queued("a", "uuid-1"),
+                queued("b", "uuid-1"),
+            ],
+        );
+        press(&mut app, KeyCode::Char('u'));
+        press(&mut app, KeyCode::End);
+        press(&mut app, KeyCode::Char('x'));
+        assert_eq!(queue_uuids(&app), ["now", "a"]);
+        assert_eq!(app.up_next_screen.as_ref().unwrap().selected, 1);
+        assert_eq!(app.playing_uuid(), Some("now"));
+
+        // Removing what's playing goes on to the next.
+        press(&mut app, KeyCode::Char(' '));
+        app.apply_player_event(PlayerEvent::FileLoaded);
+        app.apply_player_event(PlayerEvent::Position(20));
+        requests(&mut app);
+        press(&mut app, KeyCode::Home);
+        press(&mut app, KeyCode::Char('x'));
+        assert_eq!(saved(&mut app).len(), 1);
+        assert_eq!(app.playing_uuid(), Some("a"));
+        assert!(matches!(
+            requests(&mut app).as_slice(),
+            [PlayerRequest::TogglePause, PlayerRequest::Play { url, .. }] if url.contains("/a.mp3")
+        ));
+
+        // With nothing left it just stops.
+        app.apply_player_event(PlayerEvent::FileLoaded);
+        press(&mut app, KeyCode::Char('x'));
+        assert!(app.now_playing.is_none());
+        assert_eq!(requests(&mut app), [PlayerRequest::TogglePause]);
+        press(&mut app, KeyCode::Char('x'));
+        assert_eq!(changes(&mut app).len(), 3);
+        let screen = format!("{}", draw(&mut app, 140, 30).backend());
+        assert!(screen.contains("Press n or e on an episode"));
+    }
+
+    #[test]
+    fn removing_a_paused_episode_leaves_the_next_one_ready() {
+        let mut app = library();
+        app.apply_episodes(loaded(0));
+        server_queue(
+            &mut app,
+            vec![queued("now", "uuid-0"), queued("a", "uuid-0")],
+        );
+        press(&mut app, KeyCode::Char(' '));
+        app.apply_player_event(PlayerEvent::FileLoaded);
+        app.apply_player_event(PlayerEvent::Paused(true));
+        requests(&mut app);
+        press(&mut app, KeyCode::Char('u'));
+        press(&mut app, KeyCode::Char('x'));
+        assert_eq!(app.playing_uuid(), Some("a"));
+        assert_eq!(play_state(&app), Some(playback::PlayState::Ready));
+        assert!(requests(&mut app).is_empty());
     }
 }

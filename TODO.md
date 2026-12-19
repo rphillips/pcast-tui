@@ -2,11 +2,8 @@
 
 In rough order of priority.
 
-- [ ] **Add to and remove from Up Next.** The queue can be reordered, but an
-      episode can't be added without playing it, or removed.
-  - Suggested keys: `n` play next, `e` add to the end, `x` remove.
-  - The API client already has `UpNextChange::PlayNext` and `Remove`. Adding to
-    the end still needs a request, or `Replace` with the whole queue.
+- [x] **Add to and remove from Up Next.** `n` plays an episode next, `e` adds it
+      to the end and `x` removes it.
 - [ ] **Archive, mark as played and star episodes.** The app shows all three but
       can't change them.
   - Marking as played can reuse `Client::update_episode_progress`.

@@ -280,6 +280,23 @@ impl App {
         }
     }
 
+    /// Clear the current episode, silencing the player. Returns whether it
+    /// was playing, or about to.
+    pub(super) fn stop_now_playing(&mut self) -> bool {
+        let Some(np) = self.now_playing.take() else {
+            return false;
+        };
+        match np.state {
+            PlayState::Loading | PlayState::Playing if !np.paused => {
+                // The next episode to play replaces it in the player.
+                self.player_requests.push(PlayerRequest::TogglePause);
+                true
+            }
+            PlayState::Preparing => np.autoplay,
+            _ => false,
+        }
+    }
+
     /// The player couldn't be started or has gone away.
     pub(super) fn player_failed(&mut self, message: String) {
         if let Some(np) = &mut self.now_playing {

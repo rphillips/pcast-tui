@@ -1,9 +1,8 @@
 //! The Up Next queue, via the web player's endpoints.
 //!
 //! The queue's first episode is the current one. Reading uses
-//! `POST /up_next/list`; "play next" and "remove" have their own endpoints;
-//! reordering and "play now" go through `POST /up_next/sync` as timestamped
-//! changes. Shapes follow what the Pocket Casts web player sends (a reorder
+//! `POST /up_next/list`; "remove" has its own endpoint; everything else goes
+//! through `POST /up_next/sync` as timestamped changes. Shapes follow what the Pocket Casts web player sends (a reorder
 //! is a "replace" of the whole queue, captured from the web player); the
 //! action codes are the official Android app's (`UpNextChange.kt`).
 
@@ -15,6 +14,8 @@ use serde_json::Value;
 const VERSION: u32 = 2;
 
 const ACTION_PLAY_NOW: u32 = 1;
+const ACTION_PLAY_NEXT: u32 = 2;
+const ACTION_PLAY_LAST: u32 = 3;
 const ACTION_REPLACE: u32 = 5;
 
 /// One episode in the Up Next queue.
@@ -58,6 +59,8 @@ pub enum UpNextChange {
     PlayNow(UpNextEpisode),
     /// Put the episode right after the current one.
     PlayNext(UpNextEpisode),
+    /// Put the episode at the end.
+    PlayLast(UpNextEpisode),
     Remove(UpNextEpisode),
     /// Replace the whole queue, current episode first.
     Replace(Vec<UpNextEpisode>),
@@ -78,21 +81,6 @@ impl<'a> ListRequest<'a> {
             model: "webplayer",
             server_modified,
             show_play_status: true,
-            version: VERSION,
-        }
-    }
-}
-
-#[derive(Serialize)]
-pub(crate) struct EpisodeRequest<'a> {
-    episode: &'a UpNextEpisode,
-    version: u32,
-}
-
-impl<'a> EpisodeRequest<'a> {
-    pub(crate) fn new(episode: &'a UpNextEpisode) -> Self {
-        Self {
-            episode,
             version: VERSION,
         }
     }
@@ -140,8 +128,22 @@ struct SyncChange<'a> {
 impl<'a> SyncRequest<'a> {
     /// Make `episode` the current episode.
     pub(crate) fn play_now(episode: &'a UpNextEpisode, modified: i64) -> Self {
+        Self::episode(ACTION_PLAY_NOW, episode, modified)
+    }
+
+    /// Put `episode` right after the current one.
+    pub(crate) fn play_next(episode: &'a UpNextEpisode, modified: i64) -> Self {
+        Self::episode(ACTION_PLAY_NEXT, episode, modified)
+    }
+
+    /// Put `episode` at the end.
+    pub(crate) fn play_last(episode: &'a UpNextEpisode, modified: i64) -> Self {
+        Self::episode(ACTION_PLAY_LAST, episode, modified)
+    }
+
+    fn episode(action: u32, episode: &'a UpNextEpisode, modified: i64) -> Self {
         Self::single(SyncChange {
-            action: ACTION_PLAY_NOW,
+            action,
             modified,
             episode: Some(episode),
             episodes: None,
@@ -245,14 +247,6 @@ mod tests {
             json!({"model": "webplayer", "serverModified": "0", "showPlayStatus": true, "version": 2})
         );
         assert_eq!(
-            serde_json::to_value(EpisodeRequest::new(&ep("a"))).unwrap(),
-            json!({
-                "episode": {"uuid": "a", "title": "Ta", "url": "https://x/a.mp3",
-                            "podcast": "pod", "published": "2026-12-01T00:00:00Z"},
-                "version": 2
-            })
-        );
-        assert_eq!(
             serde_json::to_value(RemoveRequest::new(vec!["a", "b"])).unwrap(),
             json!({"uuids": ["a", "b"], "version": 2})
         );
@@ -278,16 +272,23 @@ mod tests {
             })
         );
         // A single-episode change carries the episode's fields inline.
-        assert_eq!(
-            serde_json::to_value(SyncRequest::play_now(&ep("a"), 5)).unwrap(),
-            json!({
-                "version": 2,
-                "upNext": {"changes": [{
-                    "action": 1, "modified": 5, "uuid": "a", "title": "Ta",
-                    "url": "https://x/a.mp3", "podcast": "pod", "published": "2026-12-01T00:00:00Z"
-                }]}
-            })
-        );
+        let episode = ep("a");
+        for (action, request) in [
+            (1, SyncRequest::play_now(&episode, 5)),
+            (2, SyncRequest::play_next(&episode, 5)),
+            (3, SyncRequest::play_last(&episode, 5)),
+        ] {
+            assert_eq!(
+                serde_json::to_value(request).unwrap(),
+                json!({
+                    "version": 2,
+                    "upNext": {"changes": [{
+                        "action": action, "modified": 5, "uuid": "a", "title": "Ta",
+                        "url": "https://x/a.mp3", "podcast": "pod", "published": "2026-12-01T00:00:00Z"
+                    }]}
+                })
+            );
+        }
     }
 
     #[test]

@@ -79,6 +79,63 @@ impl App {
         }
     }
 
+    /// Add an episode after the current one, or at the end if `last`. One
+    /// that's already queued moves there; the current episode stays put.
+    pub(super) fn up_next_add(&mut self, episode: UpNextEpisode, last: bool) {
+        let is_current = self
+            .up_next_list()
+            .first()
+            .is_some_and(|e| e.uuid == episode.uuid);
+        if is_current || self.playing_uuid() == Some(episode.uuid.as_str()) {
+            return;
+        }
+        // If the queue hasn't loaded, the server's reply will show it.
+        if let UpNextState::Loaded(list) = &mut self.up_next {
+            list.retain(|e| e.uuid != episode.uuid);
+            let at = if last { list.len() } else { list.len().min(1) };
+            list.insert(at, episode.clone());
+            if list.len() == 1 && self.playing_uuid().is_none() {
+                self.prepare_now_playing(&episode, false);
+            }
+        }
+        self.up_next_changes.push(if last {
+            UpNextChange::PlayLast(episode)
+        } else {
+            UpNextChange::PlayNext(episode)
+        });
+    }
+
+    /// Take an episode off the queue at the user's request. If it's the one
+    /// in the player, go on to the next, playing if it was.
+    pub(super) fn up_next_drop(&mut self, uuid: &str) {
+        if self.up_next_position(uuid).is_none() {
+            return;
+        }
+        let in_player = self
+            .now_playing
+            .as_ref()
+            .is_some_and(|np| np.episode_uuid == uuid);
+        if in_player {
+            self.save_progress();
+        }
+        self.up_next_remove(uuid);
+        if in_player {
+            let playing = self.stop_now_playing();
+            if let Some(next) = self.up_next_list().first().cloned() {
+                self.prepare_now_playing(&next, playing);
+            }
+        }
+        let last = self.up_next_list().len().saturating_sub(1);
+        if let Some(screen) = &mut self.up_next_screen {
+            screen.selected = screen.selected.min(last);
+        }
+    }
+
+    /// An episode's place in the queue; 0 is the current episode.
+    pub(super) fn up_next_position(&self, uuid: &str) -> Option<usize> {
+        self.up_next_list().iter().position(|e| e.uuid == uuid)
+    }
+
     /// Move the selected queued episode one place up (-1) or down (+1).
     /// The current episode (row 0) stays put.
     fn up_next_move(&mut self, delta: isize) {
@@ -193,6 +250,13 @@ impl App {
             KeyCode::Home | KeyCode::Char('g') => *sel = 0,
             KeyCode::End | KeyCode::Char('G') => *sel = last,
             KeyCode::Enter => self.up_next_play_selected(),
+            KeyCode::Char('x') => {
+                let selected = *sel;
+                if let Some(episode) = self.up_next_list().get(selected) {
+                    let uuid = episode.uuid.clone();
+                    self.up_next_drop(&uuid);
+                }
+            }
             KeyCode::Char('r') => self.up_next_refresh = true,
             _ => {}
         }
@@ -219,9 +283,9 @@ impl App {
             UpNextState::Failed(err) => {
                 Some(format!("Couldn't load Up Next: {err}\n\nPress r to retry."))
             }
-            UpNextState::Loaded(list) if list.is_empty() => {
-                Some("Your Up Next queue is empty.".to_string())
-            }
+            UpNextState::Loaded(list) if list.is_empty() => Some(
+                "Your Up Next queue is empty.\n\nPress n or e on an episode to add it.".to_string(),
+            ),
             UpNextState::Loaded(_) => None,
         };
         if let Some(message) = message {
@@ -311,9 +375,14 @@ impl App {
     }
 
     pub(super) fn render_up_next_footer(&self, f: &mut Frame, area: Rect) {
-        let help = " ↑↓ move · Shift+↑↓/K J reorder · Enter play · Space pause · ←→ skip · r refresh · u/Esc back · q quit ";
-        let help_w = help.chars().count() as u16;
-        let help_w = if area.width >= help_w + 30 { help_w } else { 0 };
+        let (help, help_w) = super::fitting_help(
+            area,
+            &[
+                " Shift+↑↓/K J reorder · Enter play · x remove · Space pause · ←→ skip · r refresh · u/Esc back · q quit ",
+                " Shift+↑↓ reorder · Enter play · x remove · Space pause · u/Esc back ",
+                " Enter play · x remove · u/Esc back ",
+            ],
+        );
         let [info_area, help_area] =
             Layout::horizontal([Constraint::Fill(1), Constraint::Length(help_w)]).areas(area);
 

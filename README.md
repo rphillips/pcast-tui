@@ -132,6 +132,9 @@ get a rougher version drawn with block characters.
 | `Shift`+`←` `→` | The same, from any screen |
 | `Esc` or `Backspace` | Go back |
 | `u` | Show or hide Up Next |
+| `n` | Add the episode to Up Next, to play next |
+| `e` | Add the episode to the end of Up Next |
+| `x` | Remove the episode from Up Next |
 | `Shift`+`↑` `↓`, or `K` `J` | Reorder Up Next |
 | `A` | Show or hide archived episodes |
 | `r` | Refresh the episode list or Up Next |

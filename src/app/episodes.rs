@@ -11,6 +11,7 @@ use ratatui::{
 };
 use ratatui_image::Image;
 
+use super::playback::up_next_episode;
 use super::{App, Art, EpisodeLoad};
 use pcast_tui::pocketcasts::{Episode, PlayingStatus};
 
@@ -58,6 +59,19 @@ impl App {
                 let podcast = screen.podcast;
                 if let Some(episode) = self.selected_episode().cloned() {
                     self.play_episode(podcast, &episode);
+                }
+            }
+            KeyCode::Char(key @ ('n' | 'e')) => {
+                let podcast = screen.podcast;
+                if let Some(episode) = self.selected_episode() {
+                    let uuid = &self.podcasts[podcast].podcast.uuid;
+                    let episode = up_next_episode(uuid, episode);
+                    self.up_next_add(episode, key == 'e');
+                }
+            }
+            KeyCode::Char('x') => {
+                if let Some(uuid) = self.selected_episode().map(|e| e.uuid.clone()) {
+                    self.up_next_drop(&uuid);
                 }
             }
             KeyCode::Char('r') => {
@@ -225,13 +239,17 @@ impl App {
         let rows: Vec<Row> = self
             .visible_episodes()
             .into_iter()
-            .map(|ep| episode_row(ep, playing == Some(ep.uuid.as_str())))
+            .map(|ep| {
+                let playing = playing == Some(ep.uuid.as_str());
+                episode_row(ep, playing, self.up_next_position(&ep.uuid))
+            })
             .collect();
         let table = Table::new(
             rows,
             [
                 Constraint::Length(1),
                 Constraint::Length(1),
+                Constraint::Length(4),
                 Constraint::Length(10),
                 Constraint::Fill(1),
                 Constraint::Length(11),
@@ -241,6 +259,7 @@ impl App {
             Row::new([
                 Cell::from(""),
                 Cell::from(""),
+                Cell::from("Next"),
                 Cell::from("Published"),
                 Cell::from("Title"),
                 Cell::from(Line::from("Length").right_aligned()),
@@ -268,13 +287,17 @@ impl App {
             .episode_screen
             .as_ref()
             .is_some_and(|s| s.show_archived);
-        let help = if show_archived {
-            " ↑↓ move · Enter play · Space pause · ←→ skip · A hide archived · r refresh · u up next · Esc back · q quit "
-        } else {
-            " ↑↓ move · Enter play · Space pause · ←→ skip · A show archived · r refresh · u up next · Esc back · q quit "
-        };
-        let help_w = help.chars().count() as u16;
-        let help_w = if area.width >= help_w + 30 { help_w } else { 0 };
+        let archived = if show_archived { "hide" } else { "show" };
+        let full = format!(
+            " ↑↓ move · Enter play · n next · e last · x unqueue · Space pause · ←→ skip · A {archived} archived · r refresh · u up next · Esc back · q quit "
+        );
+        let short = format!(
+            " Enter play · n next · e last · x unqueue · A {archived} archived · u up next · Esc back "
+        );
+        let (help, help_w) = super::fitting_help(
+            area,
+            &[&full, &short, " n next · e last · x unqueue · Esc back "],
+        );
         let [info_area, help_area] =
             Layout::horizontal([Constraint::Fill(1), Constraint::Length(help_w)]).areas(area);
 
@@ -282,6 +305,9 @@ impl App {
             let mut spans = vec![Span::raw(" "), ep.title.as_str().bold()];
             if let Some(remaining) = ep.remaining() {
                 spans.push(format!(" — {} left", fmt_duration(remaining)).yellow());
+            }
+            if let Some(err) = &self.up_next_error {
+                spans = vec![format!(" ⚠ Up Next not synced: {err}").red()];
             }
             f.render_widget(Line::from(spans), info_area);
         }
@@ -297,7 +323,8 @@ fn status_icon(status: PlayingStatus) -> Span<'static> {
     }
 }
 
-fn episode_row(ep: &Episode, playing: bool) -> Row<'_> {
+/// `queued` is the episode's place in Up Next, where 0 is the current one.
+fn episode_row(ep: &Episode, playing: bool, queued: Option<usize>) -> Row<'_> {
     let date = ep
         .published
         .as_deref()
@@ -330,6 +357,11 @@ fn episode_row(ep: &Episode, playing: bool) -> Row<'_> {
             "★".yellow()
         } else {
             "".into()
+        }),
+        Cell::from(match queued {
+            Some(0) => "now".green(),
+            Some(n) => format!("{n:>3}").green(),
+            None => "".into(),
         }),
         Cell::from(date),
         Cell::from(Line::from(title)),

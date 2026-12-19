@@ -15,7 +15,7 @@ use super::episodes::{
 use super::error::{Error, Result};
 use super::models::{ApiErrorBody, LoginResponse, PodcastList, PodcastListRequest};
 use super::up_next::{
-    EpisodeRequest, ListRequest, RemoveRequest, SyncRequest, UpNextChange, UpNextList, parse_list,
+    ListRequest, RemoveRequest, SyncRequest, UpNextChange, UpNextList, parse_list,
 };
 
 pub const DEFAULT_BASE_URL: &str = "https://api.pocketcasts.com";
@@ -165,8 +165,12 @@ impl Client {
                 self.send_post("/up_next/sync", &body).await?;
             }
             UpNextChange::PlayNext(episode) => {
-                self.send_post("/up_next/play_next", &EpisodeRequest::new(episode))
-                    .await?;
+                let body = SyncRequest::play_next(episode, now_millis());
+                self.send_post("/up_next/sync", &body).await?;
+            }
+            UpNextChange::PlayLast(episode) => {
+                let body = SyncRequest::play_last(episode, now_millis());
+                self.send_post("/up_next/sync", &body).await?;
             }
             UpNextChange::Remove(episode) => {
                 let body = RemoveRequest::new(vec![episode.uuid.as_str()]);
