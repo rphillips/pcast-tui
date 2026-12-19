@@ -38,7 +38,7 @@ jobs:
           - x86_64-unknown-linux-musl
           - aarch64-unknown-linux-musl
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
 
       # rustup reads rust-toolchain.toml, so this installs the pinned toolchain.
       - name: Install Rust target
@@ -84,7 +84,7 @@ jobs:
       # Link the MSVC runtime statically so no VC++ redistributable is needed.
       RUSTFLAGS: -C target-feature=+crt-static
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
 
       - name: Install Rust target
         run: rustup target add $env:TARGET
@@ -121,7 +121,7 @@ jobs:
       # The oldest macOS that cpal (audio output) supports.
       MACOSX_DEPLOYMENT_TARGET: "14.2"
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
 
       - name: Install Rust target
         run: rustup target add $TARGET
