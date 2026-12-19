@@ -46,6 +46,7 @@ pub struct NativePlayer {
     http: reqwest::Client,
     runtime: Handle,
     open_output: output::Open,
+    required_rate: fn() -> Option<u32>,
     events: UnboundedSender<PlayerEvent>,
     current: Arc<Mutex<Current>>,
 }
@@ -74,17 +75,19 @@ impl NativePlayer {
     pub fn start(events: UnboundedSender<PlayerEvent>) -> anyhow::Result<Self> {
         output::check()?;
         keep_panics_quiet();
-        Self::with_output(events, output::open)
+        Self::with_output(events, output::open, output::required_rate)
     }
 
     fn with_output(
         events: UnboundedSender<PlayerEvent>,
         open_output: output::Open,
+        required_rate: fn() -> Option<u32>,
     ) -> anyhow::Result<Self> {
         Ok(Self {
             http: http::client()?,
             runtime: Handle::try_current()?,
             open_output,
+            required_rate,
             events,
             current: Arc::default(),
         })
@@ -112,6 +115,7 @@ impl AudioBackend for NativePlayer {
             },
             pipe,
             open_output: self.open_output,
+            required_rate: self.required_rate,
         };
         worker.events.send(PlayerEvent::Paused(false));
 
@@ -246,6 +250,7 @@ struct Worker {
     events: Events,
     pipe: Arc<Pipe>,
     open_output: output::Open,
+    required_rate: fn() -> Option<u32>,
 }
 
 impl Worker {
@@ -257,7 +262,7 @@ impl Worker {
         open: impl Fn(f64, Option<u32>) -> anyhow::Result<Option<Decoder>>,
         start_at: f64,
     ) -> anyhow::Result<()> {
-        let Some(mut decoder) = open(start_at, output::required_rate())? else {
+        let Some(mut decoder) = open(start_at, (self.required_rate)())? else {
             self.events.send(PlayerEvent::FileLoaded);
             self.events.end(PlayerEvent::Finished);
             return Ok(());

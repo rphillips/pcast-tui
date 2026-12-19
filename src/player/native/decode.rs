@@ -176,7 +176,13 @@ impl Decoder {
             std::mem::swap(out, &mut self.first);
             return Ok(true);
         }
-        Ok(self.decode_next(out)?.is_some())
+        if self.decode_next(out)?.is_some() {
+            return Ok(true);
+        }
+        if let Some(converter) = &mut self.converter {
+            converter.finish(out);
+        }
+        Ok(!out.is_empty())
     }
 
     /// Move to about `secs`, so that what's decoded next is from there on.
@@ -326,17 +332,26 @@ impl Converter {
 
     fn convert(&mut self, input: &[f32], channels: usize, rate: u32, out: &mut Vec<f32>) {
         let frames = input.chunks_exact(channels).map(to_stereo);
+        // Files can change rate partway.
+        if self.resampler.as_ref().is_some_and(|r| r.from() != rate) {
+            self.finish(out);
+        }
         if rate == self.rate {
-            self.resampler = None;
             out.extend(frames.flatten());
             return;
         }
-        // Files can change rate partway.
-        if self.resampler.as_ref().is_none_or(|r| r.from() != rate) {
+        if self.resampler.is_none() {
             self.resampler = Some(Resampler::new(rate, self.rate));
         }
         if let Some(resampler) = &mut self.resampler {
             resampler.process(frames, out);
+        }
+    }
+
+    /// Append what the resampler has held back.
+    fn finish(&mut self, out: &mut Vec<f32>) {
+        if let Some(resampler) = self.resampler.take() {
+            resampler.finish(out);
         }
     }
 }

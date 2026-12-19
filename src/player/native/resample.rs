@@ -56,7 +56,7 @@ impl Resampler {
     }
 
     /// Append `frames`, converted, to `out`. The last few frames stay
-    /// behind until there's more after them.
+    /// behind until there's more after them, or `finish` is called.
     pub fn process(&mut self, frames: impl Iterator<Item = [f32; CHANNELS]>, out: &mut Vec<f32>) {
         self.input.extend(frames);
         while self.pos as usize + self.reach < self.input.len() {
@@ -68,6 +68,17 @@ impl Resampler {
             .min(self.input.len());
         self.input.drain(..done);
         self.pos -= done as f64;
+    }
+
+    /// Append what stayed behind, as no more audio is coming.
+    pub fn finish(mut self, out: &mut Vec<f32>) {
+        let end = self.input.len();
+        // Silence after the end.
+        self.input.resize(end + self.reach, [0.0; CHANNELS]);
+        while self.pos < end as f64 {
+            out.extend(self.frame_at(self.pos));
+            self.pos += self.step;
+        }
     }
 
     fn frame_at(&self, pos: f64) -> [f32; CHANNELS] {
@@ -129,6 +140,7 @@ mod tests {
             resampler.process(a.iter().copied(), &mut out);
             resampler.process(b.iter().copied(), &mut out);
         }
+        resampler.finish(&mut out);
         out.as_chunks().0.to_vec()
     }
 
@@ -142,7 +154,8 @@ mod tests {
         ] {
             for freq in [100.0, 1000.0, 8000.0] {
                 let out = convert(freq, from, to);
-                assert!(out.len().abs_diff(to as usize) < to as usize / 200);
+                // All of it, give or take rounding.
+                assert!(out.len().abs_diff(to as usize) <= 1, "{}", out.len());
                 // Away from the ends, it's the same tone at the new rate.
                 let (mut error, mut count) = (0.0, 0);
                 for (i, frame) in out.iter().enumerate().skip(500).take(to as usize / 2) {
