@@ -142,9 +142,9 @@ Press `?` in the app to see the keys for the current view.
 | `?` | Show or close the keyboard shortcuts |
 | Arrows or `h` `j` `k` `l` | Move, or scroll an episode's page |
 | `PgUp` `PgDn` `Home` `End` `g` `G` | Move by page, or to the first or last item |
-| `Enter` | Open a folder, podcast or episode. On an episode's page, play it |
-| `i` | Open the episode's page, with its details and show notes, or close it |
-| `Space` | Play or pause |
+| `Enter` | Open the selected folder or podcast, or play the selected episode now. What was playing becomes next in Up Next |
+| `i` | Open the selected episode's page, with its details and show notes, or close it |
+| `Space` | Play or pause the episode in the bar at the bottom, whatever is selected |
 | `←` `→` | Skip back 10 seconds, or ahead 30 (except on the cover grid) |
 | `Shift`+`←` `→` | The same, from any screen |
 | `]` `[` | Play faster or slower, in steps of 0.1 from 0.5x to 3x |

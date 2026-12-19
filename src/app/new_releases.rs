@@ -131,7 +131,12 @@ impl App {
             return;
         };
         match key.code {
-            KeyCode::Enter | KeyCode::Char('i') => {
+            KeyCode::Enter => self.play_episode(
+                &release.podcast_uuid,
+                &release.podcast_title,
+                &release.episode,
+            ),
+            KeyCode::Char('i') => {
                 let episode = up_next_episode(&release.podcast_uuid, &release.episode);
                 self.open_info(episode, release.podcast_title);
             }
@@ -225,9 +230,10 @@ impl App {
         let (help, help_w) = super::fitting_help(
             area,
             &[
-                " ↑↓ move · Enter info · n next · e last · x unqueue · a archive · Space pause · ←→ skip · [ ] speed · s sort · r refresh · u up next · Esc back · q quit ",
-                " Enter info · n next · e last · x unqueue · a archive · [ ] speed · s sort · r refresh · u up next · Esc back ",
-                " Enter info · n next · e last · x unqueue · a archive · r refresh · u up next · Esc back ",
+                " ↑↓ move · Enter play selected · i info · n next · e last · x unqueue · a archive · Space play/pause current · ←→ skip · [ ] speed · s sort · r refresh · u up next · Esc back · q quit ",
+                " Enter play · i info · n next · e last · x unqueue · a archive · [ ] speed · s sort · r refresh · u up next · Esc back ",
+                " Enter play · i info · n next · e last · x unqueue · a archive · r refresh · u up next · Esc back ",
+                " Enter play · i info · n next · e last · x unqueue · a archive ",
                 " n next · e last · x unqueue · a archive ",
             ],
         );

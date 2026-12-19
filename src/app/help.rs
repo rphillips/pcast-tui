@@ -30,7 +30,8 @@ const PAGE: Shortcut = (
     "Move by page, or to the first or last",
 );
 const MOVE: Shortcut = ("↑ ↓ or k j", "Move");
-const INFO: Shortcut = ("Enter or i", "Show the episode, to read about or play");
+const PLAY: Shortcut = ("Enter", "Play the selected episode now");
+const INFO: Shortcut = ("i", "Show its details and show notes");
 const QUEUE: Shortcut = ("n or e", "Add to Up Next, to play next or at the end");
 const UNQUEUE: Shortcut = ("x", "Remove from Up Next");
 const ARCHIVE: Shortcut = ("a", "Archive the episode");
@@ -66,7 +67,7 @@ impl App {
                     "PgUp PgDn Home End g G",
                     "Scroll by page, or to the top or end",
                 ),
-                ("Enter", "Play the episode"),
+                ("Enter", "Play this episode now"),
                 QUEUE,
                 UNQUEUE,
                 archive,
@@ -75,10 +76,12 @@ impl App {
             ("Episode", keys)
         } else if self.up_next_screen.is_some() {
             let reorder = ("Shift+↑ ↓ or K J", "Move the episode up or down");
-            let keys = vec![MOVE, PAGE, INFO, reorder, UNQUEUE, ARCHIVE, REFRESH];
+            let keys = vec![MOVE, PAGE, PLAY, INFO, reorder, UNQUEUE, ARCHIVE, REFRESH];
             ("Up Next", keys)
         } else if self.new_releases.screen.is_some() {
-            let keys = vec![MOVE, PAGE, INFO, QUEUE, UNQUEUE, ARCHIVE, SORT, REFRESH];
+            let keys = vec![
+                MOVE, PAGE, PLAY, INFO, QUEUE, UNQUEUE, ARCHIVE, SORT, REFRESH,
+            ];
             ("New Releases", keys)
         } else if let Some(screen) = &self.episode_screen {
             let archive = match self.selected_episode() {
@@ -90,7 +93,7 @@ impl App {
                 false => ("A", "Show archived episodes"),
             };
             let keys = vec![
-                MOVE, PAGE, INFO, QUEUE, UNQUEUE, archive, archived, SORT, REFRESH,
+                MOVE, PAGE, PLAY, INFO, QUEUE, UNQUEUE, archive, archived, SORT, REFRESH,
             ];
             ("Episodes", keys)
         } else {
@@ -114,7 +117,7 @@ impl App {
         let on_grid = self.on_grid();
 
         let mut keys = vec![
-            ("Space", "Play or pause"),
+            ("Space", "Play or pause the episode in the bottom bar"),
             (
                 if on_grid { "Shift+← →" } else { "← →" },
                 "Skip back 10 seconds, or ahead 30",
@@ -136,7 +139,6 @@ impl App {
             };
             keys.push((key, "Go back"));
         }
-        keys.push(("?", "Show or close this help"));
         keys.push(("q or Ctrl+C", "Quit"));
         keys
     }

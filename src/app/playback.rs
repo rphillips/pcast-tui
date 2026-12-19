@@ -453,29 +453,12 @@ impl App {
 
         let (icon, status) = match &np.state {
             PlayState::Preparing | PlayState::Loading => ("…".yellow(), None),
-            PlayState::Ready => ("⏵".dark_gray(), Some("Space to play".dark_gray())),
+            PlayState::Ready => ("⏵".dark_gray(), Some("· Space to play".dark_gray())),
             PlayState::Playing if np.paused => ("⏸".yellow(), Some("paused".dark_gray())),
             PlayState::Playing => ("▶".green(), None),
             PlayState::Finished => ("✓".dark_gray(), Some("finished".dark_gray())),
             PlayState::Failed(msg) => ("✗".red(), Some(msg.to_string().red())),
         };
-
-        let mut spans = vec![
-            Span::raw(" "),
-            icon,
-            Span::raw(" "),
-            np.title.as_str().bold(),
-        ];
-        if !np.podcast_title.is_empty() {
-            spans.push(format!(" — {}", np.podcast_title).dark_gray());
-        }
-        if let Some(status) = status {
-            spans.push(Span::raw("  "));
-            spans.push(status);
-        }
-        if let Some(err) = &self.sync_error {
-            spans.push(format!("  ⚠ progress not saved: {err}").red());
-        }
 
         let speed = match self.speed {
             Speed::NORMAL => String::new(),
@@ -485,7 +468,13 @@ impl App {
             Some(d) => format!(" {} / {} ", fmt_clock(np.position), fmt_clock(d)),
             None => format!(" {} ", fmt_clock(np.position)),
         };
-        let show_gauge = np.state.is_current() && area.width >= 80;
+        let waiting = match np.state {
+            PlayState::Ready => true,
+            PlayState::Preparing => !np.autoplay,
+            _ => false,
+        };
+        // Until it starts, the text needs the space more.
+        let show_gauge = np.state.is_current() && area.width >= if waiting { 120 } else { 80 };
 
         let [info, gauge, clock] = Layout::horizontal([
             Constraint::Percentage(if show_gauge { 55 } else { 100 }),
@@ -494,6 +483,30 @@ impl App {
         ])
         .areas(area);
 
+        let mut spans = vec![Span::raw(" "), icon, Span::raw(" ")];
+        if waiting {
+            // What Space would start, whatever is selected above.
+            spans.push("Up Next: ".dark_gray());
+        }
+        let used: usize = spans.iter().chain(&status).map(Span::width).sum();
+        let room = usize::from(info.width).saturating_sub(used + 1);
+        if waiting && status.is_some() && np.title.chars().count() > room {
+            spans.push(super::truncate(&np.title, room).bold());
+        } else {
+            spans.push(np.title.as_str().bold());
+            let podcast = format!(" — {}", np.podcast_title);
+            let fits = np.title.chars().count() + podcast.chars().count() <= room;
+            if !np.podcast_title.is_empty() && (fits || !waiting) {
+                spans.push(podcast.dark_gray());
+            }
+        }
+        if let Some(status) = status {
+            spans.push(Span::raw(" "));
+            spans.push(status);
+        }
+        if let Some(err) = &self.sync_error {
+            spans.push(format!("  ⚠ progress not saved: {err}").red());
+        }
         f.render_widget(Line::from(spans), info);
         if show_gauge {
             let ratio = match np.duration {

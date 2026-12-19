@@ -235,7 +235,13 @@ impl App {
             KeyCode::Down if shift => self.up_next_move(1),
             KeyCode::Char('K') => self.up_next_move(-1),
             KeyCode::Char('J') => self.up_next_move(1),
-            KeyCode::Enter | KeyCode::Char('i') => {
+            KeyCode::Enter => {
+                let selected = screen.selected;
+                if let Some(episode) = self.up_next_list().get(selected).cloned() {
+                    self.up_next_play(episode);
+                }
+            }
+            KeyCode::Char('i') => {
                 let selected = screen.selected;
                 if let Some(episode) = self.up_next_list().get(selected).cloned() {
                     let podcast = episode.podcast.as_deref().unwrap_or_default();
@@ -383,11 +389,12 @@ impl App {
         let (help, help_w) = super::fitting_help(
             area,
             &[
-                " Shift+↑↓/K J reorder · Enter info · x remove · a archive · Space pause · ←→ skip · [ ] speed · r refresh · u/Esc back ",
-                " Shift+↑↓/K J reorder · Enter info · x remove · a archive · Space pause · ←→ skip · u/Esc back ",
-                " Shift+↑↓ reorder · Enter info · x remove · a archive · Space pause · u/Esc back ",
-                " Enter info · x remove · a archive · u/Esc back ",
-                " Enter info · x remove · a archive ",
+                " Shift+↑↓/K J reorder · Enter play selected · i info · x remove · a archive · Space play/pause current · ←→ skip · [ ] speed · r refresh · u/Esc back ",
+                " Shift+↑↓/K J reorder · Enter play · i info · x remove · a archive · Space play/pause · u/Esc back ",
+                " Shift+↑↓ reorder · Enter play · i info · x remove · a archive · u/Esc back ",
+                " Enter play · i info · x remove · a archive · u/Esc back ",
+                " Enter play · i info · x remove · a archive ",
+                " Enter play · x remove · a archive ",
             ],
         );
         let [info_area, help_area] =
