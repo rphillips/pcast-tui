@@ -8,6 +8,8 @@ mod info;
 mod new_releases;
 mod notes;
 mod playback;
+#[cfg(test)]
+mod sending_tests;
 mod sort;
 mod up_next;
 
