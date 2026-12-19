@@ -25,10 +25,10 @@ use ratatui::{
     text::{Line, Span},
     widgets::{Block, BorderType, Paragraph},
 };
-use ratatui_image::{Image, protocol::Protocol};
+use ratatui_image::Image;
 use tokio::sync::mpsc::{self, UnboundedReceiver};
 
-use crate::artwork::{FOLDER_COVERS, Job, Loaded, Target};
+use crate::artwork::{Cover, FOLDER_COVERS, Job, Loaded, Target};
 use crate::player::{self, AudioBackend, BackendKind, PlayerEvent, Speed};
 use archive::{Archive, archive_worker, send_archive};
 use help::HelpScreen;
@@ -47,7 +47,7 @@ const FOLDER_COLOR: Color = Color::Cyan;
 
 enum Art {
     Loading,
-    Ready(Protocol),
+    Ready(Cover),
     Failed,
 }
 
@@ -152,6 +152,8 @@ pub struct App {
     progress_updates: Vec<ProgressUpdate>,
     /// Why the last progress save failed, until one succeeds.
     sync_error: Option<String>,
+    /// Whether podcasts with a new episode are marked.
+    badges: bool,
     /// Size of the cover art area inside each tile, in cells.
     art_size: Size,
     /// Grid geometry from the last render, used for navigation.
@@ -326,6 +328,7 @@ impl App {
             player_requests: Vec::new(),
             progress_updates: Vec::new(),
             sync_error: None,
+            badges: true,
             art_size,
             grid_cols: 1,
             visible_rows: 1,
@@ -341,6 +344,12 @@ impl App {
     /// The speed to start out with.
     pub fn with_speed(mut self, speed: Speed) -> Self {
         self.speed = speed;
+        self
+    }
+
+    /// Whether to start out marking podcasts with a new episode.
+    pub fn with_badges(mut self, badges: bool) -> Self {
+        self.badges = badges;
         self
     }
 
@@ -554,6 +563,7 @@ impl App {
         let state = match loaded.result {
             Ok(mut episodes) => {
                 self.archive.update_fetched(episodes.iter_mut());
+                self.update_latest(&loaded.podcast_uuid, &episodes);
                 EpisodeLoad::Loaded(episodes)
             }
             Err(message) => EpisodeLoad::Failed(message),
@@ -567,6 +577,41 @@ impl App {
             self.sort_episodes();
         }
         self.resolve_now_playing(&loaded.podcast_uuid);
+    }
+
+    /// Keep what's known about a podcast's latest episode up to date.
+    fn update_latest<'a>(
+        &mut self,
+        podcast_uuid: &str,
+        episodes: impl IntoIterator<Item = &'a Episode>,
+    ) {
+        if let Some(&i) = self.podcast_index.get(podcast_uuid) {
+            for episode in episodes {
+                self.podcasts[i].podcast.update_latest(episode);
+            }
+        }
+    }
+
+    /// The podcast, if `episode_uuid` is its latest episode.
+    fn podcast_by_latest(
+        &mut self,
+        podcast_uuid: &str,
+        episode_uuid: &str,
+    ) -> Option<&mut Podcast> {
+        let i = *self.podcast_index.get(podcast_uuid)?;
+        let podcast = &mut self.podcasts[i].podcast;
+        (podcast.last_episode_uuid.as_deref() == Some(episode_uuid)).then_some(podcast)
+    }
+
+    /// Whether a podcast, or any in a folder, has a new episode.
+    fn has_new_episode(&self, item: Item) -> bool {
+        match item {
+            Item::Podcast(i) => self.podcasts[i].podcast.has_new_episode(),
+            Item::Folder(f) => {
+                let mut items = self.folders[f].items.iter();
+                items.any(|&item| self.has_new_episode(item))
+            }
+        }
     }
 
     /// A subscribed podcast's episode list, if fetched.
@@ -610,7 +655,7 @@ impl App {
         };
         if let Some(art) = slot {
             *art = match loaded.result {
-                Ok(proto) => Art::Ready(proto),
+                Ok(cover) => Art::Ready(cover),
                 Err(_) => Art::Failed,
             };
             self.art_loaded += 1;
@@ -713,6 +758,7 @@ impl App {
         match key.code {
             KeyCode::Enter => self.enter(),
             KeyCode::Char(key @ ('s' | 'S')) => self.change_grid_sort(key == 'S'),
+            KeyCode::Char('*') => self.badges = !self.badges,
             KeyCode::Left | KeyCode::Char('h') => *sel = sel.saturating_sub(1),
             KeyCode::Right | KeyCode::Char('l') => *sel = (*sel + 1).min(last),
             KeyCode::Up | KeyCode::Char('k') => *sel = sel.saturating_sub(cols),
@@ -866,6 +912,13 @@ impl App {
             }
         };
 
+        let is_new = self.badges && self.has_new_episode(item);
+        // The title gets the badge while there's no cover for it.
+        let title = match art {
+            Art::Loading | Art::Failed if is_new => format!("● {title}"),
+            _ => title,
+        };
+
         let accent = if selected {
             Color::Yellow
         } else if is_folder {
@@ -894,7 +947,8 @@ impl App {
         .areas(inner);
 
         match art {
-            Art::Ready(proto) => {
+            Art::Ready(cover) => {
+                let proto = if is_new { &cover.badged } else { &cover.plain };
                 // Center artwork that isn't perfectly square.
                 let size = proto.size();
                 let x = art_area.x + art_area.width.saturating_sub(size.width) / 2;
@@ -987,7 +1041,7 @@ mod tests {
     use pcast_tui::pocketcasts::NewRelease;
     use pcast_tui::pocketcasts::{PlayingStatus, UpNextEpisode, UpNextList};
     use ratatui::{Terminal, backend::TestBackend};
-    use ratatui_image::{Resize, picker::Picker};
+    use ratatui_image::picker::Picker;
     use serde_json::json;
 
     fn podcast(i: usize, folder: &str, pos: i32) -> Podcast {
@@ -1019,11 +1073,7 @@ mod tests {
         let img = image::DynamicImage::ImageRgb8(image::RgbImage::from_fn(280, 280, |x, y| {
             image::Rgb([x as u8, y as u8, (seed * 40) as u8])
         }));
-        Art::Ready(
-            Picker::halfblocks()
-                .new_protocol(img, size(), Resize::Fit(None))
-                .unwrap(),
-        )
+        Art::Ready(crate::artwork::encode(&Picker::halfblocks(), img, size()).unwrap())
     }
 
     /// Root: podcast 0, folder "News" (podcasts 2, 1), podcast 3,
@@ -2797,5 +2847,112 @@ mod tests {
         assert_eq!(app.playing_uuid(), Some("e1"));
         assert_eq!(queue_uuids(&app), ["e1", "now", "a"]);
         assert!(app.info.is_none());
+    }
+
+    #[test]
+    fn new_episodes_are_marked() {
+        fn set(app: &mut App, i: usize, status: Option<i32>, archived: Option<bool>) -> bool {
+            let podcast = &mut app.podcasts[i].podcast;
+            podcast.last_episode_uuid = Some("e1".into());
+            podcast.last_episode_playing_status = status;
+            podcast.last_episode_archived = archived;
+            app.has_new_episode(Item::Podcast(i))
+        }
+        let mut app = library();
+        let (news, empty) = (Item::Folder(0), Item::Folder(1));
+        assert!(!app.has_new_episode(Item::Podcast(0))); // nothing known
+        assert!(!set(&mut app, 1, None, None));
+        assert!(!set(&mut app, 1, Some(2), Some(false))); // started
+        assert!(!set(&mut app, 1, Some(3), Some(false))); // played
+        assert!(!set(&mut app, 1, Some(1), Some(true))); // archived
+        assert!(!app.has_new_episode(news));
+        assert!(set(&mut app, 1, Some(0), Some(false)));
+        assert!(set(&mut app, 1, Some(1), None));
+        assert!(app.has_new_episode(news) && !app.has_new_episode(empty));
+
+        // On the title until there's a cover.
+        assert!(set(&mut app, 0, Some(1), Some(false)));
+        let screen = format!("{}", draw(&mut app, 120, 30).backend());
+        assert!(screen.contains("┃● Podcast 0"), "{screen}");
+        assert!(screen.contains("● ▸ News"), "{screen}");
+        assert!(!screen.contains("● ▸ Empty"), "{screen}");
+        app.podcasts[0].art = fake_art(0);
+        let badged = draw(&mut app, 120, 30).backend().buffer().clone();
+        assert!(!set(&mut app, 0, Some(3), Some(false)));
+        let plain = draw(&mut app, 120, 30).backend().buffer().clone();
+        let changed = badged.diff(&plain);
+        // Only the top right corner of the first tile, which starts at 3, 1.
+        assert!(!changed.is_empty());
+        let changed: Vec<(u16, u16)> = changed.iter().map(|c| (c.0, c.1)).collect();
+        assert!(
+            changed
+                .iter()
+                .all(|(x, y)| (19..24).contains(x) && (2..5).contains(y)),
+            "{changed:?}"
+        );
+
+        // Nor anywhere if they're turned off.
+        assert!(set(&mut app, 0, Some(1), Some(false)));
+        let mut app = app.with_badges(false);
+        assert_eq!(*draw(&mut app, 120, 30).backend().buffer(), {
+            set(&mut app, 0, Some(3), Some(false));
+            set(&mut app, 1, Some(3), Some(false));
+            draw(&mut app, 120, 30).backend().buffer().clone()
+        });
+        assert!(!format!("{}", draw(&mut app, 120, 30).backend()).contains('●'));
+
+        // The key turns them back on, and off again, in folders too.
+        set(&mut app, 0, Some(1), Some(false));
+        set(&mut app, 2, Some(1), Some(false));
+        let toggle = |app: &mut App| {
+            press(app, KeyCode::Char('*'));
+            format!("{}", draw(app, 120, 30).backend())
+        };
+        assert!(toggle(&mut app).contains("● ▸ News"));
+        assert!(!toggle(&mut app).contains('●'));
+        press(&mut app, KeyCode::Right);
+        press(&mut app, KeyCode::Enter);
+        assert!(toggle(&mut app).contains("● Podcast 2"));
+    }
+
+    #[test]
+    fn new_episode_marks_follow_what_happens() {
+        let is_new = |app: &App| app.has_new_episode(Item::Podcast(0));
+        // Fetching the episodes finds a new one; playing it ends that.
+        let mut app = library();
+        server_queue(&mut app, vec![]);
+        press(&mut app, KeyCode::Enter);
+        app.apply_episodes(loaded(0));
+        assert!(is_new(&app));
+        press(&mut app, KeyCode::Enter);
+        app.apply_player_event(PlayerEvent::FileLoaded);
+        assert!(is_new(&app));
+        app.apply_player_event(PlayerEvent::Position(1));
+        app.save_progress();
+        assert!(!is_new(&app));
+
+        // So does archiving it, unless that fails.
+        let mut app = library();
+        press(&mut app, KeyCode::Enter);
+        app.apply_episodes(loaded(0));
+        press(&mut app, KeyCode::Down);
+        press(&mut app, KeyCode::Char('a')); // not the latest
+        assert!(is_new(&app));
+        press(&mut app, KeyCode::Char('a'));
+        assert!(!is_new(&app));
+        send_archives(&mut app);
+        app.apply_archive_result(Ok(()));
+        app.apply_archive_result(Err("offline".into()));
+        assert!(is_new(&app));
+
+        // New Releases tell too, but older episodes there don't count.
+        let mut app = library();
+        let latest = &mut app.podcasts[2].podcast;
+        latest.last_episode_uuid = Some("latest".into());
+        latest.last_episode_published = Some("2026-12-18T00:00:00Z".into());
+        latest.last_episode_playing_status = Some(3);
+        app.apply_new_releases(Ok(releases()));
+        assert!(app.has_new_episode(Item::Podcast(1)));
+        assert!(!app.has_new_episode(Item::Podcast(2)));
     }
 }

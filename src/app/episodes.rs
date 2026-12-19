@@ -165,7 +165,8 @@ impl App {
         ])
         .areas(inner);
 
-        if let Art::Ready(proto) = &entry.art {
+        if let Art::Ready(cover) = &entry.art {
+            let proto = &cover.plain;
             let size = proto.size();
             let x = art_area.x + art_area.width.saturating_sub(size.width) / 2;
             let rect = Rect::new(x, art_area.y, size.width, size.height).intersection(art_area);

@@ -102,6 +102,10 @@ impl App {
                 PAGE,
                 ("Enter", "Open the podcast or folder"),
                 SORT,
+                match self.badges {
+                    true => ("*", "Hide the new episode dots"),
+                    false => ("*", "Show the new episode dots"),
+                },
             ];
             match self.open_folder {
                 Some((idx, _)) => (&self.folders[idx].folder.name, keys),

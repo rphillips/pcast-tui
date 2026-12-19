@@ -105,6 +105,9 @@ impl App {
         self.new_releases.error = None;
         self.archive
             .update_fetched(list.iter_mut().map(|release| &mut release.episode));
+        for release in &list {
+            self.update_latest(&release.podcast_uuid, [&release.episode]);
+        }
         let selected = self.selected_release().map(|r| r.episode.uuid.clone());
         self.new_releases.list = Some(list);
         self.sort_releases();

@@ -134,6 +134,10 @@ impl App {
             ep.archived = archived;
         }
 
+        if let Some(podcast) = self.podcast_by_latest(podcast_uuid, episode_uuid) {
+            podcast.last_episode_archived = Some(archived);
+        }
+
         let visible = self.visible_episodes();
         let last = visible.len().saturating_sub(1);
         let position = visible

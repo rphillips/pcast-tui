@@ -133,6 +133,18 @@ pcast-tui --audio native   # play with the built-in backend
 Cover art looks best in a terminal with kitty, Sixel or iTerm2 graphics. Others
 get a rougher version drawn with block characters.
 
+### New episodes
+
+A cyan dot on a podcast's cover means that you haven't started, played or
+archived its latest episode. Folders have one if any podcast in them does.
+
+Press `*` on the cover grid to turn the dots off or on until you quit. To start
+with them off, add this to the config file:
+
+```yaml
+new_episode_badge: false
+```
+
 ### Keys
 
 Press `?` in the app to see the keys for the current view.
@@ -160,6 +172,7 @@ Press `?` in the app to see the keys for the current view.
 | `s` | Sort by the next order. Podcasts: your Pocket Casts order, name, latest episode, date added. Episodes: newest first, oldest first, longest first, title (New Releases: podcast) |
 | `S` | Reverse the sort order |
 | `A` | Show or hide archived episodes |
+| `*` | Show or hide the new episode dots on the cover grid |
 | `r` | Refresh the episode list, New Releases or Up Next. On an episode's page, retry show notes that didn't load |
 | `q` or `Ctrl`+`C` | Quit |
 

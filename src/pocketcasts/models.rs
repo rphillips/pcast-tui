@@ -2,6 +2,8 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
+use super::episodes::{Episode, PlayingStatus};
+
 #[derive(Serialize)]
 pub(crate) struct LoginRequest<'a> {
     pub email: &'a str,
@@ -84,6 +86,32 @@ pub struct Podcast {
 impl Podcast {
     pub fn folder_uuid(&self) -> Option<&str> {
         self.folder_uuid.as_deref().filter(|s| !s.is_empty())
+    }
+
+    /// Whether the latest episode is neither started, played nor archived.
+    pub fn has_new_episode(&self) -> bool {
+        let uuid = self.last_episode_uuid.as_deref().unwrap_or_default();
+        let unplayed = match self.last_episode_playing_status {
+            Some(status) => status < PlayingStatus::InProgress.to_server(),
+            None => self.unplayed.unwrap_or(false),
+        };
+        !uuid.is_empty() && unplayed && self.last_episode_archived != Some(true)
+    }
+
+    /// Take over what a fetched list says about `episode`, if it's the latest
+    /// one or newer.
+    pub fn update_latest(&mut self, episode: &Episode) {
+        let is_latest = self.last_episode_uuid.as_ref() == Some(&episode.uuid);
+        if is_latest || episode.published > self.last_episode_published {
+            self.last_episode_uuid = Some(episode.uuid.clone());
+            self.last_episode_published = episode.published.clone();
+            self.last_episode_archived = Some(episode.archived);
+            self.set_latest_status(episode.status);
+        }
+    }
+
+    pub fn set_latest_status(&mut self, status: PlayingStatus) {
+        self.last_episode_playing_status = Some(status.to_server());
     }
 }
 

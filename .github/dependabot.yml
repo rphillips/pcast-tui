@@ -6,8 +6,9 @@ updates:
       interval: "weekly"      # daily | weekly | monthly
     open-pull-requests-limit: 10
     groups:                   # optional: one PR for minor/patch bumps instead of many
-      cargo-minor-patch:
-        update-types: ["minor", "patch"]
+      all-dependencies:
+        patterns:
+          - "*"
 
   # Optional: also keep your GitHub Actions versions current
   - package-ecosystem: "github-actions"
