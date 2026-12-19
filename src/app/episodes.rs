@@ -62,7 +62,13 @@ impl App {
         match key.code {
             KeyCode::Char('A') => self.toggle_archived(),
             KeyCode::Char(key @ ('s' | 'S')) => self.change_episode_sort(key == 'S'),
-            KeyCode::Enter | KeyCode::Char('i') => {
+            KeyCode::Enter => {
+                let Podcast { uuid, title, .. } = self.podcasts[screen.podcast].podcast.clone();
+                if let Some(episode) = self.selected_episode().cloned() {
+                    self.play_episode(&uuid, &title, &episode);
+                }
+            }
+            KeyCode::Char('i') => {
                 let Podcast { uuid, title, .. } = &self.podcasts[screen.podcast].podcast;
                 let title = title.clone();
                 if let Some(episode) = self.selected_episode() {
@@ -281,16 +287,17 @@ impl App {
             _ => "archive",
         };
         let full = format!(
-            " ↑↓ move · Enter info · n next · e last · x unqueue · a {archive} · Space pause · ←→ skip · [ ] speed · s sort · A {archived} archived · r refresh · u up next · Esc back · q quit "
+            " ↑↓ move · Enter play selected · i info · n next · e last · x unqueue · a {archive} · Space play/pause current · ←→ skip · [ ] speed · s sort · A {archived} archived · r refresh · u up next · Esc back · q quit "
         );
         let short = format!(
-            " Enter info · n next · e last · x unqueue · a {archive} · A {archived} archived · u up next · Esc back "
+            " Enter play · i info · n next · e last · x unqueue · a {archive} · A {archived} archived · u up next · Esc back "
         );
         let medium = format!(
-            " Enter info · n next · e last · x unqueue · a {archive} · [ ] speed · s sort · A {archived} archived · u up next · Esc back "
+            " Enter play · i info · n next · e last · x unqueue · a {archive} · [ ] speed · s sort · A {archived} archived · u up next · Esc back "
         );
+        let brief = format!(" Enter play · i info · n next · e last · x unqueue · a {archive} ");
         let shorter = format!(" n next · e last · x unqueue · a {archive} ");
-        let (help, help_w) = super::fitting_help(area, &[&full, &medium, &short, &shorter]);
+        let (help, help_w) = super::fitting_help(area, &[&full, &medium, &short, &brief, &shorter]);
         let [info_area, help_area] =
             Layout::horizontal([Constraint::Fill(1), Constraint::Length(help_w)]).areas(area);
 

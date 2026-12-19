@@ -1,4 +1,4 @@
-//! The episode page (`i` or Enter on an episode): its details and show
+//! The episode page (`i` on an episode): its details and show
 //! notes. It's shown over the list it was opened from.
 
 use crossterm::event::{KeyCode, KeyEvent};
@@ -170,6 +170,13 @@ impl App {
         if let Some(place) = self.info_place() {
             lines.push(place);
         }
+        // Space is for the episode in the bar, which is another one.
+        if self
+            .playing_uuid()
+            .is_some_and(|uuid| uuid != info.episode.uuid)
+        {
+            lines.push("Enter plays this episode now".dark_gray().into());
+        }
         lines.push(Line::default());
 
         match self.notes.get(&info.episode.uuid) {
@@ -265,7 +272,7 @@ impl App {
             false => "archive",
         };
         let full = format!(
-            " ↑↓ scroll · Enter play · n next · e last · x unqueue · a {archive} · Space pause · ←→ skip · [ ] speed · Esc back "
+            " ↑↓ scroll · Enter play this · n next · e last · x unqueue · a {archive} · Space play/pause current · ←→ skip · [ ] speed · Esc back "
         );
         let short = format!(" Enter play · n next · e last · x unqueue · a {archive} · Esc back ");
         // The page already shows the episode, so only warnings need room.
