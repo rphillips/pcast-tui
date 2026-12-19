@@ -1,11 +1,12 @@
 //! Background loading of podcast cover art into terminal image protocols.
 
-use std::path::PathBuf;
+use std::io::Cursor;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use anyhow::Context;
 use futures::StreamExt;
-use image::{DynamicImage, Pixel, Rgba, RgbaImage, imageops::FilterType};
+use image::{DynamicImage, ImageFormat, ImageReader, Pixel, Rgba, RgbaImage, imageops::FilterType};
 use ratatui::layout::Size;
 use ratatui_image::{Resize, picker::Picker, protocol::Protocol};
 use tokio::sync::mpsc::UnboundedSender;
@@ -14,6 +15,10 @@ use pcast_tui::pocketcasts::Client;
 
 /// Pixel size requested from the artwork CDN.
 const FETCH_SIZE: u32 = 280;
+/// Limits for episode images, which can be anything that a publisher made.
+const MAX_DOWNLOAD: usize = 20 << 20;
+const MAX_EDGE: u32 = 8000;
+const MAX_MEMORY: u64 = 256 << 20;
 /// How many artwork jobs run at once.
 const CONCURRENCY: usize = 8;
 /// Folder collages show at most this many covers (2×2).
@@ -59,12 +64,11 @@ pub struct Loaded {
 /// dropped.
 pub async fn load_all(
     client: Arc<Client>,
-    picker: Picker,
+    picker: Arc<Picker>,
     cell_size: Size,
     jobs: Vec<Job>,
     tx: UnboundedSender<Loaded>,
 ) {
-    let picker = Arc::new(picker);
     let mut results = futures::stream::iter(jobs)
         .map(|job| {
             let client = client.clone();
@@ -145,15 +149,79 @@ async fn load_collage(
 }
 
 pub fn encode(picker: &Picker, img: DynamicImage, cell_size: Size) -> anyhow::Result<Cover> {
-    let encode = |img| {
-        picker
-            .new_protocol(img, cell_size, Resize::Scale(Some(FilterType::Lanczos3)))
-            .context("encoding artwork for terminal")
-    };
     Ok(Cover {
-        badged: encode(with_badge(&img))?,
-        plain: encode(img)?,
+        badged: encode_plain(picker, with_badge(&img), cell_size)?,
+        plain: encode_plain(picker, img, cell_size)?,
     })
+}
+
+fn encode_plain(picker: &Picker, img: DynamicImage, cell_size: Size) -> anyhow::Result<Protocol> {
+    picker
+        .new_protocol(img, cell_size, Resize::Scale(Some(FilterType::Lanczos3)))
+        .context("encoding artwork for terminal")
+}
+
+/// Load an episode's image, from the on-disk cache if it's there.
+pub async fn load_episode(
+    client: &Client,
+    picker: Arc<Picker>,
+    cell_size: Size,
+    episode_uuid: &str,
+    url: &str,
+) -> anyhow::Result<Protocol> {
+    let path = cache_path("episodes", episode_uuid);
+    let img = fetch_small(client, url, path).await?;
+    tokio::task::spawn_blocking(move || encode_plain(&picker, img, cell_size)).await?
+}
+
+/// Download an image and make it small. The small version is kept at `path`
+/// and used from then on, as the original can be many megabytes.
+async fn fetch_small(
+    client: &Client,
+    url: &str,
+    path: Option<PathBuf>,
+) -> anyhow::Result<DynamicImage> {
+    if let Some(path) = &path
+        && let Ok(bytes) = tokio::fs::read(path).await
+        && let Ok(img) = image::load_from_memory(&bytes)
+    {
+        return Ok(img);
+    }
+    let bytes = client.download_image(url, MAX_DOWNLOAD).await?;
+    tokio::task::spawn_blocking(move || {
+        let img = decode_small(&bytes)?;
+        if let Some(path) = &path {
+            // As with covers, it's fine if this fails.
+            let _ = save(&img, path);
+        }
+        Ok(img)
+    })
+    .await?
+}
+
+fn decode_small(bytes: &[u8]) -> anyhow::Result<DynamicImage> {
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(MAX_EDGE);
+    limits.max_image_height = Some(MAX_EDGE);
+    limits.max_alloc = Some(MAX_MEMORY);
+    let mut reader = ImageReader::new(Cursor::new(bytes)).with_guessed_format()?;
+    reader.limits(limits);
+    let img = reader.decode().context("decoding artwork")?;
+    let img = match img.width().max(img.height()) > FETCH_SIZE {
+        true => img.thumbnail(FETCH_SIZE, FETCH_SIZE),
+        false => img,
+    };
+    Ok(img.to_rgb8().into())
+}
+
+fn save(img: &DynamicImage, path: &Path) -> anyhow::Result<()> {
+    let mut bytes = Cursor::new(Vec::new());
+    img.write_to(&mut bytes, ImageFormat::Jpeg)?;
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    std::fs::write(path, bytes.into_inner())?;
+    Ok(())
 }
 
 /// Draw a dot in the top right corner, ringed to stand out on any cover.
@@ -180,7 +248,7 @@ fn with_badge(img: &DynamicImage) -> DynamicImage {
 
 /// Return artwork bytes from the on-disk cache, downloading on a miss.
 async fn fetch_cached(client: &Client, uuid: &str) -> anyhow::Result<Vec<u8>> {
-    let path = cache_path(uuid);
+    let path = cache_path(&FETCH_SIZE.to_string(), uuid);
 
     if let Some(path) = &path
         && let Ok(bytes) = tokio::fs::read(path).await
@@ -201,7 +269,7 @@ async fn fetch_cached(client: &Client, uuid: &str) -> anyhow::Result<Vec<u8>> {
     Ok(bytes)
 }
 
-fn cache_path(uuid: &str) -> Option<PathBuf> {
+fn cache_path(dir: &str, uuid: &str) -> Option<PathBuf> {
     // UUIDs come from the API; refuse anything that could escape the cache dir.
     if uuid.is_empty() || !uuid.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
         return None;
@@ -209,7 +277,7 @@ fn cache_path(uuid: &str) -> Option<PathBuf> {
     let mut path = dirs::cache_dir()?;
     path.push(env!("CARGO_PKG_NAME"));
     path.push("artwork");
-    path.push(FETCH_SIZE.to_string());
+    path.push(dir);
     path.push(format!("{uuid}.jpg"));
     Some(path)
 }
@@ -217,6 +285,45 @@ fn cache_path(uuid: &str) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_server::Server;
+
+    #[tokio::test]
+    async fn episode_images_are_kept_small() {
+        let dir = format!("{}-image-{}", env!("CARGO_PKG_NAME"), std::process::id());
+        let dir = std::env::temp_dir().join(dir);
+        let path = dir.join("new").join("e.jpg");
+        let server = Server::start().await;
+        let client = Client::with_base_url(&server.url).unwrap();
+        let url = format!("{}/e", server.url);
+        // An image in a text format.
+        let large = format!("P1 600 300 {}", "0 ".repeat(600 * 300));
+        server.reply("GET /e", 200, large);
+        server.reply("GET /e", 200, "not an image");
+
+        let load = || fetch_small(&client, &url, Some(path.clone()));
+        for _ in 0..2 {
+            let img = load().await.unwrap();
+            assert_eq!((img.width(), img.height()), (280, 140));
+        }
+        assert_eq!(server.take_requests().len(), 1);
+
+        // A broken file is replaced, and what isn't an image isn't kept.
+        std::fs::write(&path, "broken").unwrap();
+        assert!(load().await.is_err());
+        assert_eq!(server.take_requests().len(), 1);
+        assert_eq!(std::fs::read(&path).unwrap(), b"broken");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn refuses_huge_images() {
+        assert!(decode_small(b"P1 2 1 0 1").is_ok());
+        let err = decode_small(b"P1 100000 1 0").unwrap_err();
+        assert!(
+            format!("{err:#}").to_lowercase().contains("limit"),
+            "{err:#}"
+        );
+    }
 
     #[test]
     fn badge_is_a_dot_in_the_corner() {

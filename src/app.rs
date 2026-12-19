@@ -2,6 +2,7 @@
 //! a per-podcast episode list, and the Up Next queue.
 
 mod archive;
+mod episode_art;
 mod episodes;
 mod help;
 mod info;
@@ -25,12 +26,14 @@ use ratatui::{
     text::{Line, Span},
     widgets::{Block, BorderType, Paragraph},
 };
-use ratatui_image::Image;
+use ratatui_image::{Image, picker::Picker, protocol::Protocol};
 use tokio::sync::mpsc::{self, UnboundedReceiver};
+use tokio::task::JoinHandle;
 
 use crate::artwork::{Cover, FOLDER_COVERS, Job, Loaded, Target};
 use crate::player::{self, AudioBackend, BackendKind, PlayerEvent, Speed};
 use archive::{Archive, archive_worker, send_archive};
+use episode_art::{ArtFetch, EpisodeArt};
 use help::HelpScreen;
 use info::{InfoScreen, Notes, NotesLoaded};
 use new_releases::NewReleases;
@@ -132,6 +135,8 @@ pub struct App {
     notes: HashMap<String, Notes>,
     /// Episodes (by uuid) whose show notes the run loop should fetch.
     pending_notes: Vec<String>,
+    /// Images of single episodes.
+    episode_art: EpisodeArt,
     /// The shortcuts of the view above, shown in its place.
     help: Option<HelpScreen>,
     /// Up Next edits for the run loop to send.
@@ -221,6 +226,15 @@ fn move_in_list(key: KeyCode, selected: &mut usize, page: usize, last: usize) ->
         _ => return false,
     };
     true
+}
+
+/// Draw artwork, centered if it isn't perfectly square.
+fn render_art(f: &mut Frame, area: Rect, art: &Protocol) {
+    let size = art.size();
+    let x = area.x + area.width.saturating_sub(size.width) / 2;
+    let y = area.y + area.height.saturating_sub(size.height) / 2;
+    let rect = Rect::new(x, y, size.width, size.height).intersection(area);
+    f.render_widget(Image::new(art), rect);
 }
 
 /// Room kept in the footer for what's selected.
@@ -317,6 +331,7 @@ impl App {
             info: None,
             notes: HashMap::new(),
             pending_notes: Vec::new(),
+            episode_art: EpisodeArt::new(true),
             help: None,
             up_next_changes: Vec::new(),
             up_next_refresh: true,
@@ -395,6 +410,7 @@ impl App {
         mut artwork: UnboundedReceiver<Loaded>,
         client: Arc<Client>,
         audio: BackendKind,
+        picker: Arc<Picker>,
     ) -> anyhow::Result<()> {
         let mut events = EventStream::new();
         let (episodes_tx, mut episodes_rx) = mpsc::unbounded_channel();
@@ -408,6 +424,9 @@ impl App {
         let (archive_req_tx, archive_req_rx) = mpsc::unbounded_channel();
         let (archive_tx, mut archive_rx) = mpsc::unbounded_channel();
         let archiver = tokio::spawn(archive_worker(client.clone(), archive_req_rx, archive_tx));
+        let (art_tx, mut art_rx) = mpsc::unbounded_channel();
+        // What's being fetched for the episode on screen.
+        let mut art_fetch: Option<(ArtFetch, JoinHandle<()>)> = None;
         // Started on first play, so a missing player (e.g. mpv not
         // installed) only matters if you play.
         let mut player: Option<Box<dyn AudioBackend>> = None;
@@ -508,6 +527,23 @@ impl App {
 
             terminal.draw(|f| self.render(f))?;
 
+            // Drawing decides which episode's image is wanted. If that has
+            // changed, the last one no longer matters.
+            let missing = self.episode_art.missing();
+            if missing.as_ref() != art_fetch.as_ref().map(|(fetch, _)| fetch) {
+                if let Some((_, task)) = art_fetch.take() {
+                    task.abort();
+                }
+                art_fetch = missing.map(|fetch| {
+                    let (client, picker) = (client.clone(), picker.clone());
+                    let (tx, size, wanted) = (art_tx.clone(), self.art_size, fetch.clone());
+                    let task = tokio::spawn(async move {
+                        let _ = tx.send(episode_art::fetch(&client, picker, size, wanted).await);
+                    });
+                    (fetch, task)
+                });
+            }
+
             tokio::select! {
                 event = events.next() => match event {
                     Some(Ok(event)) => self.handle_event(event),
@@ -516,6 +552,7 @@ impl App {
                 },
                 Some(loaded) = episodes_rx.recv() => self.apply_episodes(loaded),
                 Some(loaded) = notes_rx.recv() => self.apply_notes(loaded),
+                Some(fetched) = art_rx.recv() => self.episode_art.apply(fetched),
                 Some(result) = archive_rx.recv() => self.apply_archive_result(result),
                 Some(result) = releases_rx.recv() => self.apply_new_releases(result),
                 Some(result) = sync_rx.recv() => self.apply_sync_result(result),
@@ -534,6 +571,10 @@ impl App {
                     }
                 }
             }
+        }
+
+        if let Some((_, task)) = art_fetch {
+            task.abort();
         }
 
         // Save where playback stopped and any unsent edits, without
@@ -785,6 +826,7 @@ impl App {
         ])
         .areas(f.area());
 
+        self.episode_art.clear();
         self.render_header(f, header);
         self.render_now_playing(f, now_playing);
         if self.help.is_some() {
@@ -949,12 +991,7 @@ impl App {
         match art {
             Art::Ready(cover) => {
                 let proto = if is_new { &cover.badged } else { &cover.plain };
-                // Center artwork that isn't perfectly square.
-                let size = proto.size();
-                let x = art_area.x + art_area.width.saturating_sub(size.width) / 2;
-                let y = art_area.y + art_area.height.saturating_sub(size.height) / 2;
-                let area = Rect::new(x, y, size.width, size.height).intersection(art_area);
-                f.render_widget(Image::new(proto), area);
+                render_art(f, art_area, proto);
             }
             Art::Loading => render_placeholder(f, art_area, "loading…"),
             Art::Failed if is_folder => render_placeholder(f, art_area, "empty folder"),
@@ -1036,12 +1073,12 @@ fn truncate(s: &str, max: usize) -> String {
 
 #[cfg(test)]
 mod tests {
+    use super::episode_art::ArtFetched;
     use super::*;
     use crossterm::event::KeyEvent;
     use pcast_tui::pocketcasts::NewRelease;
     use pcast_tui::pocketcasts::{PlayingStatus, UpNextEpisode, UpNextList};
     use ratatui::{Terminal, backend::TestBackend};
-    use ratatui_image::picker::Picker;
     use serde_json::json;
 
     fn podcast(i: usize, folder: &str, pos: i32) -> Podcast {
@@ -2954,5 +2991,105 @@ mod tests {
         app.apply_new_releases(Ok(releases()));
         assert!(app.has_new_episode(Item::Podcast(1)));
         assert!(!app.has_new_episode(Item::Podcast(2)));
+    }
+
+    /// An episode image in one color, unlike any cover.
+    fn episode_art(uuid: &str) -> ArtFetched {
+        let img = image::RgbImage::from_pixel(280, 280, image::Rgb([1, 2, 3]));
+        let art = crate::artwork::encode(&Picker::halfblocks(), img.into(), size()).unwrap();
+        ArtFetched::Image(uuid.into(), Some(art.plain))
+    }
+
+    fn shows_episode_art(app: &mut App, width: u16) -> bool {
+        let screen = draw(app, width, 30);
+        let cells = screen.backend().buffer().content.iter();
+        cells.filter(|cell| cell.bg == Color::Rgb(1, 2, 3)).count() > 100
+    }
+
+    #[test]
+    fn episode_list_shows_the_selected_episodes_image() {
+        let mut app = library();
+        app.podcasts[0].art = fake_art(0);
+        press(&mut app, KeyCode::Enter);
+        draw(&mut app, 120, 30);
+        assert_eq!(app.episode_art.missing(), None); // no episodes yet
+        app.apply_episodes(loaded(0));
+        draw(&mut app, 120, 30);
+        let wanted = app.episode_art.missing();
+        assert_eq!(wanted, Some(ArtFetch::Links("uuid-0".into())));
+        let links = HashMap::from([("e3".to_string(), "https://x/e3.jpg".to_string())]);
+        app.episode_art
+            .apply(ArtFetched::Links("uuid-0".into(), links));
+        assert_eq!(app.episode_art.missing(), None); // e1 has none
+
+        press(&mut app, KeyCode::Down);
+        assert!(!shows_episode_art(&mut app, 120));
+        let image = ArtFetch::Image {
+            episode_uuid: "e3".into(),
+            url: "https://x/e3.jpg".into(),
+        };
+        assert_eq!(app.episode_art.missing(), Some(image.clone()));
+        // Not while there's no place for it.
+        draw(&mut app, 60, 30);
+        assert_eq!(app.episode_art.missing(), None);
+        press(&mut app, KeyCode::Char('?'));
+        draw(&mut app, 120, 30);
+        assert_eq!(app.episode_art.missing(), None);
+        press(&mut app, KeyCode::Char('?'));
+        draw(&mut app, 120, 30);
+        assert_eq!(app.episode_art.missing(), Some(image));
+
+        app.episode_art.apply(episode_art("e3"));
+        assert!(shows_episode_art(&mut app, 120));
+        assert_eq!(app.episode_art.missing(), None);
+        press(&mut app, KeyCode::Up);
+        assert!(!shows_episode_art(&mut app, 120));
+
+        // New episodes may come with new images.
+        press(&mut app, KeyCode::Char('r'));
+        app.apply_episodes(loaded(0));
+        draw(&mut app, 120, 30);
+        let wanted = app.episode_art.missing();
+        assert_eq!(wanted, Some(ArtFetch::Links("uuid-0".into())));
+    }
+
+    #[test]
+    fn episode_page_shows_the_image() {
+        let mut app = library();
+        app.podcasts[0].art = fake_art(0);
+        press(&mut app, KeyCode::Enter);
+        app.apply_episodes(loaded(0));
+        press(&mut app, KeyCode::Char('i'));
+        let title_at = |app: &mut App, width: u16| {
+            let screen = format!("{}", draw(app, width, 30).backend());
+            let line = screen.lines().find(|l| l.contains("Episode e1")).unwrap();
+            line.chars().take_while(|&c| c != 'E').count()
+        };
+        // Next to the podcast's cover until it's here.
+        let beside = title_at(&mut app, 120);
+        assert!(beside > 20, "{beside}");
+        assert!(!shows_episode_art(&mut app, 120));
+        app.episode_art.apply(episode_art("e1"));
+        assert!(shows_episode_art(&mut app, 120));
+        assert_eq!(title_at(&mut app, 120), beside);
+        // The text gets the room if there's little, or nothing to show.
+        assert!(title_at(&mut app, 60) < 10);
+        app.podcasts[0].art = Art::Failed;
+        app.episode_art = EpisodeArt::new(true);
+        assert!(title_at(&mut app, 120) < 10);
+
+        // Turned off, nothing is fetched.
+        let mut app = app.with_episode_images(false);
+        app.podcasts[0].art = fake_art(0);
+        assert!(title_at(&mut app, 120) < 10);
+        assert_eq!(app.episode_art.missing(), None);
+        press(&mut app, KeyCode::Esc);
+        draw(&mut app, 120, 30);
+        assert_eq!(app.episode_art.missing(), None);
+        if std::env::var("SHOW").is_ok() {
+            let mut app = app.with_episode_images(true);
+            press(&mut app, KeyCode::Char('i'));
+            println!("{}", draw(&mut app, 80, 24).backend());
+        }
     }
 }

@@ -1,4 +1,4 @@
-//! The episode page (`i` on an episode): its details and show
+//! The episode page (`i` on an episode): its image, details and show
 //! notes. It's shown over the list it was opened from.
 
 use crossterm::event::{KeyCode, KeyEvent};
@@ -10,10 +10,10 @@ use ratatui::{
     widgets::{Block, BorderType, Paragraph},
 };
 
-use super::episodes::{fmt_duration, status_icon};
+use super::episodes::{MIN_WIDTH_FOR_DETAILS, fmt_duration, status_icon};
 use super::notes::to_text;
 use super::playback::PlayState;
-use super::{App, EpisodeLoad};
+use super::{App, EpisodeLoad, render_art};
 use pcast_tui::pocketcasts::{Episode, PlayingStatus, UpNextEpisode};
 
 pub(super) struct InfoScreen {
@@ -109,7 +109,12 @@ impl App {
                     self.set_archived(podcast, &episode.uuid, !archived);
                 }
             }
-            KeyCode::Char('r') => self.request_notes(&episode.uuid),
+            KeyCode::Char('r') => {
+                if let Some(podcast) = &episode.podcast {
+                    self.episode_art.refresh(podcast);
+                }
+                self.request_notes(&episode.uuid);
+            }
             _ => {}
         }
     }
@@ -132,7 +137,27 @@ impl App {
             .border_type(BorderType::Rounded)
             .border_style(Style::new().dark_gray())
             .title(" Episode ".bold().white());
-        let inner = block.inner(area).inner(Margin::new(1, 0));
+        let mut inner = block.inner(area).inner(Margin::new(1, 0));
+        if area.width >= MIN_WIDTH_FOR_DETAILS && self.episode_art.is_enabled() {
+            let (episode, podcast) = match &self.info {
+                Some(InfoScreen { episode, .. }) => (&episode.uuid, episode.podcast.as_deref()),
+                None => return,
+            };
+            let podcast = podcast.unwrap_or_default();
+            self.episode_art.show(podcast, episode);
+            // Without any, the text gets the room.
+            if let Some(art) = self.episode_image(podcast, episode) {
+                let [left, _, right] = Layout::horizontal([
+                    Constraint::Length(self.art_size.width),
+                    Constraint::Length(2),
+                    Constraint::Fill(1),
+                ])
+                .areas(inner);
+                let height = self.art_size.height.min(left.height);
+                render_art(f, Rect { height, ..left }, art);
+                inner = right;
+            }
+        }
         let lines = self.info_lines(usize::from(inner.width));
         let Some(info) = &mut self.info else {
             return;
