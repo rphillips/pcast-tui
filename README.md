@@ -54,15 +54,67 @@ blocks it after a download, clear the quarantine flag:
 xattr -d com.apple.quarantine pcast-tui
 ```
 
-## Usage
+## Configuration
 
-Set your Pocket Casts login in the environment, then run it:
+`pcast-tui` needs your Pocket Casts email and password. Put them in a config
+file or in environment variables.
+
+### Config file
+
+Run `pcast-tui` once without a login and it creates the file, readable only by
+you on Linux and macOS:
+
+| Platform | Config file |
+|---|---|
+| Linux, macOS | `~/.config/pcast-tui/config.yaml` (or under `$XDG_CONFIG_HOME`, if set) |
+| Windows | `%APPDATA%\pcast-tui\config.yaml` |
+
+Fill in both values, then run `pcast-tui` again:
+
+```yaml
+email: 'you@example.com'
+password: 'your password'
+```
+
+Keep the single quotes, so that special characters such as `#` and `:` work. If
+your password contains a single quote, write it twice: `'it''s'`.
+
+The password is stored as plain text, so keep this file out of backups and
+dotfiles repositories that others can read. If you create the file yourself,
+make it private with `chmod 600 ~/.config/pcast-tui/config.yaml`.
+
+### Environment variables
+
+| Variable | Value |
+|---|---|
+| `POCKETCASTS_EMAIL` | Your Pocket Casts email |
+| `POCKETCASTS_PASSWORD` | Your Pocket Casts password |
+
+In bash or zsh:
 
 ```sh
 export POCKETCASTS_EMAIL='you@example.com'
-export POCKETCASTS_PASSWORD='...'
+export POCKETCASTS_PASSWORD='your password'
 pcast-tui
-pcast-tui --audio native
+```
+
+In PowerShell:
+
+```powershell
+$env:POCKETCASTS_EMAIL = 'you@example.com'
+$env:POCKETCASTS_PASSWORD = 'your password'
+pcast-tui
+```
+
+Environment variables take precedence over the config file, each on its own. For
+example, you can keep the email in the file and set only the password in the
+environment.
+
+## Usage
+
+```sh
+pcast-tui                  # play with mpv
+pcast-tui --audio native   # play with the built-in backend
 ```
 
 Cover art looks best in a terminal with kitty, Sixel or iTerm2 graphics. Others

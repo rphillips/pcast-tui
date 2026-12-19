@@ -1,5 +1,6 @@
 mod app;
 mod artwork;
+mod config;
 mod player;
 
 use std::sync::Arc;
@@ -17,7 +18,7 @@ use player::BackendKind;
 #[derive(Debug, Parser)]
 #[command(
     version,
-    after_help = "Environment:\n  POCKETCASTS_EMAIL, POCKETCASTS_PASSWORD  Pocket Casts login"
+    after_help = "Environment:\n  POCKETCASTS_EMAIL, POCKETCASTS_PASSWORD  Pocket Casts login\n\nWithout these, the login comes from ~/.config/pcast-tui/config.yaml\n(%APPDATA%\\pcast-tui\\config.yaml on Windows). It's created the first time it's needed."
 )]
 struct Options {
     /// Audio backend to play episodes with.
@@ -29,14 +30,12 @@ struct Options {
 async fn main() -> anyhow::Result<()> {
     let opts = Options::parse();
 
-    let email = std::env::var("POCKETCASTS_EMAIL").context("POCKETCASTS_EMAIL is not set")?;
-    let password =
-        std::env::var("POCKETCASTS_PASSWORD").context("POCKETCASTS_PASSWORD is not set")?;
+    let login = config::login()?;
 
     eprintln!("Logging in to Pocket Casts…");
     let client = pocketcasts::Client::new()?;
     client
-        .login(&email, &password)
+        .login(&login.email, &login.password)
         .await
         .context("login failed")?;
 
