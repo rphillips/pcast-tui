@@ -163,8 +163,16 @@ async fn respond(mut stream: TcpStream, file: &[u8], behavior: Behavior) -> std:
 }
 
 fn player() -> (NativePlayer, UnboundedReceiver<PlayerEvent>) {
+    player_at(|| None)
+}
+
+/// A player whose output needs a certain sample rate.
+fn player_at(rate: fn() -> Option<u32>) -> (NativePlayer, UnboundedReceiver<PlayerEvent>) {
     let (tx, rx) = unbounded_channel();
-    (NativePlayer::with_output(tx, open_silent).unwrap(), rx)
+    (
+        NativePlayer::with_output(tx, open_silent, rate).unwrap(),
+        rx,
+    )
 }
 
 async fn next(rx: &mut UnboundedReceiver<PlayerEvent>) -> PlayerEvent {
@@ -221,6 +229,17 @@ async fn plays_to_the_end() {
     assert_played(&until_end(&mut rx).await, 4, 0);
     // The redirect and the file.
     assert_eq!(server.requests.load(Ordering::Relaxed), 2);
+}
+
+/// As on macOS, where audio is converted to the device's rate.
+#[tokio::test(flavor = "multi_thread")]
+async fn plays_to_the_end_at_another_rate() {
+    let server = serve(wav(4), GOOD).await;
+    for rate in [|| Some(44100), || Some(48000)] {
+        let (player, mut rx) = player_at(rate);
+        player.play(&format!("{}/audio.wav", server.url), 2);
+        assert_played(&until_end(&mut rx).await, 4, 2);
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
