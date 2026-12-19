@@ -13,6 +13,8 @@
 //! on pause, when switching episodes, when an episode finishes, if the player dies,
 //! and on quit.
 
+use std::sync::Arc;
+
 use ratatui::{
     Frame,
     layout::{Constraint, Layout, Rect},
@@ -21,10 +23,11 @@ use ratatui::{
     text::{Line, Span},
     widgets::LineGauge,
 };
+use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 
 use super::{App, EpisodeLoad};
 use crate::player::{PlayerEvent, Speed};
-use pcast_tui::pocketcasts::{Episode, PlayingStatus, UpNextEpisode};
+use pcast_tui::pocketcasts::{Client, Episode, PlayingStatus, UpNextEpisode};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum PlayerRequest {
@@ -52,6 +55,33 @@ pub(super) struct ProgressUpdate {
     pub position: u64,
     pub duration: u64,
     pub status: PlayingStatus,
+}
+
+pub(super) async fn send_progress(client: &Client, update: &ProgressUpdate) -> Result<(), String> {
+    client
+        .update_episode_progress(
+            &update.episode_uuid,
+            &update.podcast_uuid,
+            update.position,
+            update.duration,
+            update.status,
+        )
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// Save positions one at a time, so that an older one can't arrive last and
+/// undo a newer one.
+pub(super) async fn progress_worker(
+    client: Arc<Client>,
+    mut updates: UnboundedReceiver<ProgressUpdate>,
+    results: UnboundedSender<Result<(), String>>,
+) {
+    while let Some(update) = updates.recv().await {
+        if results.send(send_progress(&client, &update).await).is_err() {
+            break;
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -438,7 +468,20 @@ impl App {
         self.progress_updates.push(update);
     }
 
+    /// Progress that hasn't been confirmed as saved: the last of each episode.
+    pub(super) fn unfinished_saves(&mut self) -> Vec<ProgressUpdate> {
+        let mut saves: Vec<ProgressUpdate> = Vec::new();
+        let sent = self.progress_unconfirmed.drain(..);
+        for update in sent.chain(self.progress_updates.drain(..)) {
+            saves.retain(|save| save.episode_uuid != update.episode_uuid);
+            saves.push(update);
+        }
+        saves
+    }
+
+    /// The result of the oldest save that was still waiting for one.
     pub(super) fn apply_sync_result(&mut self, result: Result<(), String>) {
+        self.progress_unconfirmed.pop_front();
         self.sync_error = result.err();
     }
 

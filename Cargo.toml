@@ -2,6 +2,7 @@
 name = "pcast-tui"
 version = "0.1.6"
 edition = "2024"
+license = "MPL-2.0"
 
 [dependencies]
 anyhow = "1.0.105"

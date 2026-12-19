@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: MPL-2.0
 #
 # Checks formatting with rustfmt and lints with clippy, failing on any
 # warning. Both use the toolchain pinned in rust-toolchain.toml, which lists

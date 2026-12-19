@@ -7,9 +7,9 @@ use std::time::Duration;
 use serde_json::json;
 use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 
-use super::archive::{ArchiveUpdate, archive_worker};
-use super::playback::ProgressUpdate;
-use super::{send_progress, up_next_worker};
+use crate::app::archive::{ArchiveUpdate, archive_worker};
+use crate::app::playback::{ProgressUpdate, progress_worker};
+use crate::app::up_next_worker;
 use crate::test_server::Server;
 use pcast_tui::pocketcasts::{Client, PlayingStatus, UpNextChange, UpNextEpisode};
 
@@ -188,22 +188,47 @@ async fn archive_changes_are_sent_in_order() {
 }
 
 #[tokio::test]
-async fn progress_is_sent() {
+async fn progress_is_sent_in_order() {
     let (server, client) = start().await;
     server.reply(PROGRESS, 200, "{}");
     server.reply(PROGRESS, 500, "problem");
-    let update = ProgressUpdate {
-        episode_uuid: "e".into(),
-        podcast_uuid: "p".into(),
-        position: 65,
-        duration: 3600,
-        status: PlayingStatus::InProgress,
-    };
-    assert_eq!(send_progress(&client, &update).await, Ok(()));
-    assert_eq!(
-        server.take_requests()[0].body,
-        json!({"uuid": "e", "podcast": "p", "position": 65, "duration": 3600, "status": 2})
-    );
-    let error = send_progress(&client, &update).await.unwrap_err();
+    server.reply(PROGRESS, 200, "{}");
+    let (updates, rx) = unbounded_channel();
+    let (tx, mut results) = unbounded_channel();
+    let worker = tokio::spawn(progress_worker(client, rx, tx));
+
+    let saves = [
+        (65, PlayingStatus::InProgress, 2),
+        (95, PlayingStatus::InProgress, 2),
+        (3600, PlayingStatus::Played, 3),
+    ];
+    for (position, status, _) in saves {
+        let update = ProgressUpdate {
+            episode_uuid: "e".into(),
+            podcast_uuid: "p".into(),
+            position,
+            duration: 3600,
+            status,
+        };
+        updates.send(update).unwrap();
+    }
+    // One result each, and a failure doesn't hold up the rest.
+    assert_eq!(next(&mut results).await, Ok(()));
+    let error = next(&mut results).await.unwrap_err();
     assert!(error.contains("problem"), "{error}");
+    assert_eq!(next(&mut results).await, Ok(()));
+    let bodies: Vec<_> = server.take_requests().into_iter().map(|r| r.body).collect();
+    assert_eq!(
+        bodies,
+        saves.map(|(position, _, status)| {
+            json!({"uuid": "e", "podcast": "p", "position": position, "duration": 3600, "status": status})
+        })
+    );
+    assert!(!server.overlapped());
+
+    drop(updates);
+    tokio::time::timeout(Duration::from_secs(10), worker)
+        .await
+        .unwrap()
+        .unwrap();
 }
