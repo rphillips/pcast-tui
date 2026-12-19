@@ -9,6 +9,8 @@ affiliated with Pocket Casts.
 
 ![Grid of podcast covers and folders, with the current episode at the bottom](contrib/screenshots/screenshot1.png)
 
+![Episodes of a podcast, sorted oldest first, next to its cover art](contrib/screenshots/screenshot2.png)
+
 ## Supported targets
 
 | Target | Platform | Release binary | `--audio mpv` | `--audio native` | Native output |
@@ -155,6 +157,8 @@ Press `?` in the app to see the keys for the current view.
 | `x` | Remove the episode from Up Next |
 | `Shift`+`↑` `↓`, or `K` `J` | Reorder Up Next |
 | `a` | Archive the episode, which also removes it from Up Next. In a podcast's episode list or on an episode's page, unarchives an archived one |
+| `s` | Sort by the next order. Podcasts: your Pocket Casts order, name, latest episode, date added. Episodes: newest first, oldest first, longest first, title (New Releases: podcast) |
+| `S` | Reverse the sort order |
 | `A` | Show or hide archived episodes |
 | `r` | Refresh the episode list, New Releases or Up Next. On an episode's page, retry show notes that didn't load |
 | `q` or `Ctrl`+`C` | Quit |

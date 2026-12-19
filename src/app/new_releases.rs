@@ -16,12 +16,16 @@ use ratatui::{
 use super::App;
 use super::episodes::{episode_info, episode_row, episode_table};
 use super::playback::up_next_episode;
+use super::sort::EpisodeSort;
 use pcast_tui::pocketcasts::NewRelease;
 
 #[derive(Default)]
 pub(super) struct NewReleases {
     /// Newest first; `None` until first loaded.
     pub list: Option<Vec<NewRelease>>,
+    pub sort: EpisodeSort,
+    /// Indices into `list`, in the order shown.
+    pub order: Vec<usize>,
     pub loading: bool,
     /// Ask the run loop to fetch the list.
     pub requested: bool,
@@ -39,8 +43,12 @@ pub(super) struct NewReleasesScreen {
 impl App {
     /// The episodes on screen: those that aren't archived.
     pub(super) fn new_releases_list(&self) -> Vec<&NewRelease> {
-        let list = self.new_releases.list.iter().flatten();
-        list.filter(|release| !release.episode.archived).collect()
+        let list = self.new_releases.list.as_deref().unwrap_or_default();
+        let order = self.new_releases.order.iter();
+        order
+            .filter_map(|&i| list.get(i))
+            .filter(|release| !release.episode.archived)
+            .collect()
     }
 
     pub(super) fn selected_release(&self) -> Option<&NewRelease> {
@@ -99,6 +107,7 @@ impl App {
             .update_fetched(list.iter_mut().map(|release| &mut release.episode));
         let selected = self.selected_release().map(|r| r.episode.uuid.clone());
         self.new_releases.list = Some(list);
+        self.sort_releases();
         self.select_release(selected.as_deref());
     }
 
@@ -112,6 +121,10 @@ impl App {
         }
         if key.code == KeyCode::Char('r') {
             self.request_new_releases();
+            return;
+        }
+        if let KeyCode::Char(key @ ('s' | 'S')) = key.code {
+            self.change_release_sort(key == 'S');
             return;
         }
         let Some(release) = self.selected_release().cloned() else {
@@ -142,6 +155,10 @@ impl App {
             (Some(_), Some(err)) => title.push(format!("⚠ not refreshed: {err} ").red()),
             (Some(_), None) => title.push(format!("· {count} episodes ").dark_gray()),
             (None, _) => {}
+        }
+        if self.new_releases.list.is_some() {
+            let order = self.new_releases.sort.label("podcast");
+            title.push(format!("· {order} ").dark_gray());
         }
         let block = Block::bordered()
             .border_type(BorderType::Rounded)
@@ -208,8 +225,8 @@ impl App {
         let (help, help_w) = super::fitting_help(
             area,
             &[
-                " ↑↓ move · Enter info · n next · e last · x unqueue · a archive · Space pause · ←→ skip · [ ] speed · r refresh · u up next · Esc back · q quit ",
-                " Enter info · n next · e last · x unqueue · a archive · [ ] speed · r refresh · u up next · Esc back ",
+                " ↑↓ move · Enter info · n next · e last · x unqueue · a archive · Space pause · ←→ skip · [ ] speed · s sort · r refresh · u up next · Esc back · q quit ",
+                " Enter info · n next · e last · x unqueue · a archive · [ ] speed · s sort · r refresh · u up next · Esc back ",
                 " Enter info · n next · e last · x unqueue · a archive · r refresh · u up next · Esc back ",
                 " n next · e last · x unqueue · a archive ",
             ],

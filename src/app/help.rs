@@ -31,11 +31,11 @@ const PAGE: Shortcut = (
 );
 const MOVE: Shortcut = ("↑ ↓ or k j", "Move");
 const INFO: Shortcut = ("Enter or i", "Show the episode, to read about or play");
-const NEXT: Shortcut = ("n", "Add to Up Next, to play next");
-const LAST: Shortcut = ("e", "Add to the end of Up Next");
+const QUEUE: Shortcut = ("n or e", "Add to Up Next, to play next or at the end");
 const UNQUEUE: Shortcut = ("x", "Remove from Up Next");
 const ARCHIVE: Shortcut = ("a", "Archive the episode");
 const UNARCHIVE: Shortcut = ("a", "Unarchive the episode");
+const SORT: Shortcut = ("s or S", "Change the sort order, or reverse it");
 const REFRESH: Shortcut = ("r", "Refresh");
 
 impl App {
@@ -67,8 +67,7 @@ impl App {
                     "Scroll by page, or to the top or end",
                 ),
                 ("Enter", "Play the episode"),
-                NEXT,
-                LAST,
+                QUEUE,
                 UNQUEUE,
                 archive,
                 ("r", "Retry loading the show notes"),
@@ -79,7 +78,7 @@ impl App {
             let keys = vec![MOVE, PAGE, INFO, reorder, UNQUEUE, ARCHIVE, REFRESH];
             ("Up Next", keys)
         } else if self.new_releases.screen.is_some() {
-            let keys = vec![MOVE, PAGE, INFO, NEXT, LAST, UNQUEUE, ARCHIVE, REFRESH];
+            let keys = vec![MOVE, PAGE, INFO, QUEUE, UNQUEUE, ARCHIVE, SORT, REFRESH];
             ("New Releases", keys)
         } else if let Some(screen) = &self.episode_screen {
             let archive = match self.selected_episode() {
@@ -91,7 +90,7 @@ impl App {
                 false => ("A", "Show archived episodes"),
             };
             let keys = vec![
-                MOVE, PAGE, INFO, NEXT, LAST, UNQUEUE, archive, archived, REFRESH,
+                MOVE, PAGE, INFO, QUEUE, UNQUEUE, archive, archived, SORT, REFRESH,
             ];
             ("Episodes", keys)
         } else {
@@ -99,6 +98,7 @@ impl App {
                 ("↑ ↓ ← → or k j h l", "Move"),
                 PAGE,
                 ("Enter", "Open the podcast or folder"),
+                SORT,
             ];
             match self.open_folder {
                 Some((idx, _)) => (&self.folders[idx].folder.name, keys),
