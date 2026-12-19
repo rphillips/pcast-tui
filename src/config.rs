@@ -1,5 +1,6 @@
-//! The login, from the environment or a YAML file in the user's config
-//! directory (normally `~/.config/pcast-tui/config.yaml`).
+//! Settings, from a YAML file in the user's config directory (normally
+//! `~/.config/pcast-tui/config.yaml`). The login can also come from the
+//! environment.
 
 use std::fs;
 use std::io::{ErrorKind, Write};
@@ -8,16 +9,22 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, bail};
 use serde::Deserialize;
 
+use crate::player::Speed;
+
 const TEMPLATE: &str = "\
 # Pocket Casts login for pcast-tui. Keep this file private.
 # Put values in single quotes; write a single quote within one as ''.
 email: ''
 password: ''
+
+# How fast to play, from 0.5 to 3.
+# speed: 1.0
 ";
 
-pub struct Login {
+pub struct Settings {
     pub email: String,
     pub password: String,
+    pub speed: Speed,
 }
 
 #[derive(Default, Deserialize)]
@@ -25,14 +32,15 @@ pub struct Login {
 struct Config {
     email: Option<String>,
     password: Option<String>,
+    speed: Option<f64>,
 }
 
-/// The login to use. `POCKETCASTS_EMAIL` and `POCKETCASTS_PASSWORD` take
+/// The settings to use. `POCKETCASTS_EMAIL` and `POCKETCASTS_PASSWORD` take
 /// precedence over the file, which is created for the user to fill in if
 /// there's none and it's needed.
-pub fn login() -> anyhow::Result<Login> {
+pub fn load() -> anyhow::Result<Settings> {
     let path = config_dir().map(|dir| dir.join(env!("CARGO_PKG_NAME")).join("config.yaml"));
-    login_from(|name| std::env::var(name).ok(), path)
+    load_from(|name| std::env::var(name).ok(), path)
 }
 
 /// `$XDG_CONFIG_HOME` or `~/.config`, on macOS too, as is usual for
@@ -50,22 +58,27 @@ fn config_dir() -> Option<PathBuf> {
     dirs::config_dir()
 }
 
-fn login_from(
+fn load_from(
     env: impl Fn(&str) -> Option<String>,
     path: Option<PathBuf>,
-) -> anyhow::Result<Login> {
+) -> anyhow::Result<Settings> {
     let set = |value: Option<String>| value.filter(|v| !v.is_empty());
     let email = set(env("POCKETCASTS_EMAIL"));
     let password = set(env("POCKETCASTS_PASSWORD"));
-    if let (Some(email), Some(password)) = (&email, &password) {
-        return Ok(Login {
+    let config = match &path {
+        Some(path) => read(path)?,
+        None => None,
+    };
+    if let (Some(email), Some(password), None) = (&email, &password, &config) {
+        return Ok(Settings {
             email: email.clone(),
             password: password.clone(),
+            speed: Speed::NORMAL,
         });
     }
 
     let path = path.context("set POCKETCASTS_EMAIL and POCKETCASTS_PASSWORD")?;
-    let Some(config) = read(&path)? else {
+    let Some(config) = config else {
         create(&path).with_context(|| format!("couldn't create {}", path.display()))?;
         bail!(
             "no login yet: fill in your email and password in {}",
@@ -73,13 +86,19 @@ fn login_from(
         );
     };
     let missing = |name| format!("no {name} in {}", path.display());
-    Ok(Login {
+    let speed = match config.speed {
+        Some(speed) => Speed::new(speed)
+            .with_context(|| format!("speed must be from 0.5 to 3 in {}", path.display()))?,
+        None => Speed::NORMAL,
+    };
+    Ok(Settings {
         email: email
             .or(set(config.email))
             .with_context(|| missing("email"))?,
         password: password
             .or(set(config.password))
             .with_context(|| missing("password"))?,
+        speed,
     })
 }
 
@@ -158,7 +177,7 @@ mod tests {
                 let (_, value) = env.iter().find(|(n, _)| *n == name)?;
                 Some(value.to_string())
             };
-            login_from(env, Some(self.path()))
+            load_from(env, Some(self.path()))
                 .map(|login| (login.email, login.password))
                 .map_err(|err| format!("{err:#} {err:?}"))
         }
@@ -239,5 +258,21 @@ mod tests {
             assert!(err.contains("isn't valid at line 2"), "{err}");
             assert!(!err.contains("hunter2"), "{err}");
         }
+    }
+
+    #[test]
+    fn reads_the_speed() {
+        let config = TempConfig::new("speed");
+        let login = |name: &str| Some(name.to_string());
+        let speed = |text: &str| {
+            config.write(text);
+            load_from(login, Some(config.path())).map(|s| s.speed.to_string())
+        };
+        assert_eq!(speed("email: a\n").unwrap(), "1.0x");
+        // Also when the login comes from the environment.
+        assert_eq!(speed("speed: 1.3\n").unwrap(), "1.3x");
+        assert_eq!(speed("speed: 2\n").unwrap(), "2.0x");
+        let err = speed("speed: 13\n").unwrap_err().to_string();
+        assert!(err.contains("from 0.5 to 3"), "{err}");
     }
 }

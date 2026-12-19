@@ -36,6 +36,12 @@ pub(super) struct Archive {
 }
 
 impl Archive {
+    /// Whether an episode that isn't in any fetched list was archived here.
+    pub fn was_archived(&self, episode_uuid: &str) -> bool {
+        let recent = self.recent.get(episode_uuid);
+        recent.is_some_and(|&(archived, _)| archived)
+    }
+
     /// Make a fetched list reflect changes it may be too old to include.
     pub fn update_fetched<'a>(&self, episodes: impl Iterator<Item = &'a mut Episode>) {
         for episode in episodes {

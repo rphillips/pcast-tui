@@ -8,6 +8,9 @@
 //! moves the point the output takes from. Other skips are handed to the
 //! decoder: `push` or `wait_for_seek` tells it where to go, and it calls
 //! `begin` once it's there.
+//!
+//! At speeds other than 1 the output gets its audio through a `Stretcher`.
+//! Everything else here counts frames of the episode, as at normal speed.
 
 use std::collections::VecDeque;
 use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
@@ -15,12 +18,16 @@ use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
+use super::stretch::Stretcher;
+
 pub const CHANNELS: usize = 2;
 
-/// How much decoded audio to buffer. This is what rides out network stalls.
+/// How much decoded audio to buffer, in playing time. This is what rides out network stalls.
 const BUFFER_SECS: u64 = 15;
 /// How much played audio to keep, for skipping back.
 const HISTORY_SECS: u64 = 30;
+/// Frames to hand the stretcher at a time.
+const STRETCH_FRAMES: u64 = 1024;
 
 #[derive(Default)]
 pub struct Pipe {
@@ -32,7 +39,6 @@ pub struct Pipe {
 }
 
 /// Frames are counted from where the decoder last began.
-#[derive(Default)]
 struct State {
     samples: VecDeque<f32>,
     /// The frame at the front of `samples`.
@@ -55,6 +61,10 @@ struct State {
     /// Frames of silence that make sure the end has been heard.
     tail: u64,
 
+    speed: f64,
+    /// Changes the speed. Made when first needed, and again after a skip.
+    stretcher: Option<Stretcher>,
+
     /// Where the decoder should go, until it picks that up.
     seek: Option<f64>,
     /// Where the decoder is going, until it gets there.
@@ -70,6 +80,34 @@ struct State {
     closed: bool,
     #[cfg(any(target_os = "linux", test))]
     waker: Option<Waker>,
+}
+
+impl Default for State {
+    fn default() -> Self {
+        Self {
+            samples: VecDeque::new(),
+            first: 0,
+            next: 0,
+            origin: 0,
+            trailing: 0,
+            total: 0,
+            start: 0.0,
+            rate: 0,
+            latency: 0,
+            tail: 0,
+            speed: 1.0,
+            stretcher: None,
+            seek: None,
+            seeking: None,
+            flush: false,
+            end: None,
+            output_error: None,
+            paused: false,
+            closed: false,
+            #[cfg(any(target_os = "linux", test))]
+            waker: None,
+        }
+    }
 }
 
 /// What the control thread sees of the pipe.
@@ -137,6 +175,7 @@ impl Pipe {
             }
             state.seeking = None;
             state.samples.clear();
+            state.stretcher = None;
             (state.first, state.next, state.origin) = (0, 0, 0);
             (state.trailing, state.end) = (0, None);
             state.start = start;
@@ -146,9 +185,7 @@ impl Pipe {
     /// Add decoded audio, waiting while the buffer is full.
     pub fn push(&self, samples: &[f32]) -> Next {
         let mut state = self.lock();
-        while state.next_step() == Next::Continue
-            && state.ahead() >= u64::from(state.rate) * BUFFER_SECS
-        {
+        while state.next_step() == Next::Continue && state.is_full() {
             state = self
                 .decoder
                 .wait(state)
@@ -204,6 +241,16 @@ impl Pipe {
         });
     }
 
+    /// Change how fast it plays; 1 is normal.
+    pub fn set_speed(&self, speed: f64) {
+        self.update(|state| {
+            state.speed = speed;
+            if let Some(stretcher) = &mut state.stretcher {
+                stretcher.set_speed(speed);
+            }
+        });
+    }
+
     /// Stop everything attached to the pipe.
     pub fn close(&self) {
         self.update(|state| {
@@ -244,7 +291,8 @@ impl Pipe {
 
     pub fn status(&self) -> Status {
         let state = self.lock();
-        let heard = state.ahead() == 0 && state.trailing >= state.latency + state.tail;
+        let drained = state.stretcher.as_ref().is_none_or(Stretcher::is_drained);
+        let heard = state.ahead() == 0 && drained && state.trailing >= state.latency + state.tail;
         Status {
             closed: state.closed,
             paused: state.paused,
@@ -308,6 +356,11 @@ impl State {
         self.last() - self.next
     }
 
+    fn is_full(&self) -> bool {
+        let secs = BUFFER_SECS as f64 * self.speed.max(1.0);
+        self.ahead() as f64 >= f64::from(self.rate) * secs
+    }
+
     fn next_step(&self) -> Next {
         if self.closed {
             Next::Stop
@@ -320,16 +373,21 @@ impl State {
         if let Some(target) = self.seeking {
             return target;
         }
-        let played = (self.next + self.trailing)
-            .saturating_sub(self.latency)
-            .clamp(self.origin, self.next);
-        self.start + played as f64 / f64::from(self.rate.max(1))
+        // What's on its way out, in frames of the episode.
+        let latency = self.latency.saturating_sub(self.trailing) as f64;
+        let behind = match &self.stretcher {
+            Some(stretcher) => stretcher.held() + latency * self.speed,
+            None => latency,
+        };
+        let played = (self.next as f64 - behind).clamp(self.origin as f64, self.next as f64);
+        self.start + played / f64::from(self.rate.max(1))
     }
 
     fn skip(&mut self, secs: f64) {
         let target = (self.position() + secs).max(0.0);
         self.flush = true;
         self.trailing = 0;
+        self.stretcher = None;
 
         if self.seeking.is_none() {
             let frame = ((target - self.start) * f64::from(self.rate)).round();
@@ -350,12 +408,24 @@ impl State {
     /// Copy audio into `out`, padding with silence after the end. Returns
     /// how many samples were written.
     fn take(&mut self, out: &mut [f32]) -> usize {
-        let from = (self.next - self.first) as usize * CHANNELS;
-        let n = out.len().min(self.samples.len() - from);
-        for (dst, src) in out.iter_mut().zip(self.samples.range(from..from + n)) {
-            *dst = *src;
+        if self.stretcher.is_none() && self.speed != 1.0 {
+            self.stretcher = Stretcher::new(self.rate, self.speed);
         }
-        self.next += (n / CHANNELS) as u64;
+        // Once there is one it's kept, as it still holds some audio.
+        let n = match self.stretcher.take() {
+            Some(mut stretcher) => {
+                let n = self.take_stretched(&mut stretcher, out);
+                self.stretcher = Some(stretcher);
+                n
+            }
+            None => {
+                let n = self.ahead().min((out.len() / CHANNELS) as u64);
+                for (dst, src) in out.iter_mut().zip(self.advance(n)) {
+                    *dst = src;
+                }
+                n as usize * CHANNELS
+            }
+        };
         self.total += (n / CHANNELS) as u64;
 
         let old = (self.next - self.first).saturating_sub(u64::from(self.rate) * HISTORY_SECS);
@@ -370,6 +440,30 @@ impl State {
         self.trailing += silence;
         self.total += silence;
         out.len()
+    }
+
+    fn take_stretched(&mut self, stretcher: &mut Stretcher, out: &mut [f32]) -> usize {
+        while stretcher.available() < out.len() / CHANNELS {
+            let n = self.ahead().min(STRETCH_FRAMES);
+            if n > 0 {
+                let samples: Vec<f32> = self.advance(n).collect();
+                stretcher.write(&samples);
+                continue;
+            }
+            if self.end.is_some() {
+                stretcher.finish();
+            }
+            break;
+        }
+        stretcher.read(out)
+    }
+
+    /// The next `frames` buffered frames, which count as taken.
+    fn advance(&mut self, frames: u64) -> impl Iterator<Item = f32> {
+        let from = (self.next - self.first) as usize * CHANNELS;
+        self.next += frames;
+        let to = from + frames as usize * CHANNELS;
+        self.samples.range(from..to).copied()
     }
 }
 
@@ -498,6 +592,94 @@ mod tests {
         pipe.flushed();
         assert_eq!(pipe.status().end, None);
         assert_eq!(take(&pipe, 1).0, 105.0);
+    }
+
+    const RATE: u32 = 8000;
+
+    /// A pipe with all `secs` seconds of an episode that's a 200 Hz tone.
+    fn tone(secs: u32) -> Pipe {
+        let pipe = Pipe::default();
+        pipe.begin(0.0, RATE);
+        pipe.lock().samples.extend((0..RATE * secs).flat_map(|i| {
+            let time = f64::from(i) / f64::from(RATE);
+            [(std::f64::consts::TAU * 200.0 * time).sin() as f32 * 0.5; CHANNELS]
+        }));
+        pipe.finish(Ok(()));
+        pipe
+    }
+
+    /// Take everything in pieces, with the position after each.
+    fn take_all(pipe: &Pipe) -> (Vec<f32>, Vec<f64>) {
+        let (mut samples, mut positions) = (Vec::<f32>::new(), Vec::new());
+        while pipe.status().end.is_none() {
+            let mut out = [0.0; 400 * CHANNELS];
+            pipe.fill(&mut out);
+            samples.extend(out.iter().step_by(CHANNELS));
+            positions.push(pipe.status().position);
+        }
+        // The last piece may be partly silence.
+        let len = samples.iter().rposition(|s| s.abs() > 0.001).unwrap() + 1;
+        samples.truncate(len);
+        (samples, positions)
+    }
+
+    #[test]
+    fn changes_speed_but_not_pitch() {
+        for speed in [0.5, 0.8, 1.1, 1.5, 2.0, 2.5, 3.0] {
+            let pipe = tone(60);
+            pipe.set_speed(speed);
+            let (samples, positions) = take_all(&pipe);
+            let secs = samples.len() as f64 / f64::from(RATE);
+            let expected = 60.0 / speed;
+            // Sonic rounds pitch periods to whole frames: coarse at this rate.
+            assert!((secs / expected - 1.0).abs() < 0.02, "{speed}: {secs}");
+            let cycles = samples.windows(2).filter(|w| w[0] < 0.0 && w[1] >= 0.0);
+            let pitch = cycles.count() as f64 / secs;
+            assert!((pitch - 200.0).abs() < 3.0, "{speed}: {pitch} Hz");
+
+            // The position keeps up with what's heard all the way.
+            for (i, position) in positions.iter().enumerate() {
+                let share = ((i + 1) * 400) as f64 / samples.len() as f64;
+                let heard = 60.0 * share.min(1.0);
+                assert!(
+                    (position - heard).abs() < 0.2,
+                    "{speed}: {position} at {heard}"
+                );
+            }
+            assert!(positions.is_sorted());
+            assert_eq!(positions.last(), Some(&60.0));
+        }
+    }
+
+    #[test]
+    fn speed_can_change_while_playing() {
+        let pipe = tone(30);
+        pipe.set_latency(800, 80);
+        take_audio(&pipe, 10 * RATE);
+        assert!((pipe.status().position - 9.9).abs() < 0.001);
+        pipe.set_speed(2.0);
+        take_audio(&pipe, 5 * RATE);
+        assert!((pipe.status().position - 19.8).abs() < 0.1);
+
+        // Skipping goes by the episode's time, not by playing time.
+        pipe.skip(-10.0);
+        pipe.flushed();
+        assert!((pipe.status().position - 9.8).abs() < 0.1);
+        take_audio(&pipe, 5 * RATE);
+        assert!((pipe.status().position - 19.6).abs() < 0.2);
+
+        // Back at normal speed, nothing goes missing.
+        pipe.set_speed(1.0);
+        let (samples, positions) = take_all(&pipe);
+        let secs = samples.len() as f64 / f64::from(RATE);
+        assert!((secs - 10.2).abs() < 0.2, "{secs}");
+        assert_eq!(positions.last(), Some(&30.0));
+    }
+
+    fn take_audio(pipe: &Pipe, frames: u32) {
+        for _ in 0..frames / 400 {
+            pipe.fill(&mut [0.0; 400 * CHANNELS]);
+        }
     }
 
     #[test]

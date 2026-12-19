@@ -9,6 +9,8 @@ affiliated with Pocket Casts.
 
 ![Grid of podcast covers and folders, with the current episode at the bottom](contrib/screenshots/screenshot1.png)
 
+![Episodes of a podcast, sorted oldest first, next to its cover art](contrib/screenshots/screenshot2.png)
+
 ## Supported targets
 
 | Target | Platform | Release binary | `--audio mpv` | `--audio native` | Native output |
@@ -83,6 +85,17 @@ The password is stored as plain text, so keep this file out of backups and
 dotfiles repositories that others can read. If you create the file yourself,
 make it private with `chmod 600 ~/.config/pcast-tui/config.yaml`.
 
+### Playback speed
+
+To always start at another speed, add it to the config file:
+
+```yaml
+speed: 1.3
+```
+
+It can be from 0.5 to 3. Voices keep their normal pitch with both audio
+backends.
+
 ### Environment variables
 
 | Variable | Value |
@@ -122,14 +135,20 @@ get a rougher version drawn with block characters.
 
 ### Keys
 
+Press `?` in the app to see the keys for the current view.
+
 | Key | Action |
 |---|---|
-| Arrows or `h` `j` `k` `l` | Move |
+| `?` | Show or close the keyboard shortcuts |
+| Arrows or `h` `j` `k` `l` | Move, or scroll an episode's page |
 | `PgUp` `PgDn` `Home` `End` `g` `G` | Move by page, or to the first or last item |
-| `Enter` | Open a folder or podcast, or play an episode |
+| `Enter` | Open a folder, podcast or episode. On an episode's page, play it |
+| `i` | Open the episode's page, with its details and show notes, or close it |
 | `Space` | Play or pause |
 | `←` `→` | Skip back 10 seconds, or ahead 30 (except on the cover grid) |
 | `Shift`+`←` `→` | The same, from any screen |
+| `]` `[` | Play faster or slower, in steps of 0.1 from 0.5x to 3x |
+| `\` | Play at normal speed |
 | `Esc` or `Backspace` | Go back |
 | `N` | Show or hide New Releases: recent episodes of all your podcasts |
 | `u` | Show or hide Up Next |
@@ -137,9 +156,11 @@ get a rougher version drawn with block characters.
 | `e` | Add the episode to the end of Up Next |
 | `x` | Remove the episode from Up Next |
 | `Shift`+`↑` `↓`, or `K` `J` | Reorder Up Next |
-| `a` | Archive the episode, which also removes it from Up Next. In a podcast's episode list, unarchives an archived one |
+| `a` | Archive the episode, which also removes it from Up Next. In a podcast's episode list or on an episode's page, unarchives an archived one |
+| `s` | Sort by the next order. Podcasts: your Pocket Casts order, name, latest episode, date added. Episodes: newest first, oldest first, longest first, title (New Releases: podcast) |
+| `S` | Reverse the sort order |
 | `A` | Show or hide archived episodes |
-| `r` | Refresh the episode list, New Releases or Up Next |
+| `r` | Refresh the episode list, New Releases or Up Next. On an episode's page, retry show notes that didn't load |
 | `q` or `Ctrl`+`C` | Quit |
 
 ## Development

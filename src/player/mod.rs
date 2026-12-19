@@ -56,6 +56,58 @@ pub trait AudioBackend: Send {
     /// Move by `secs` in the current file, which stays paused if it was.
     /// Going past the end finishes it.
     fn skip(&self, secs: i64);
+    /// Play at this speed from now on, without changing the pitch. Positions
+    /// and durations stay in the file's own time.
+    fn set_speed(&self, speed: Speed);
+}
+
+/// How fast to play, in hundredths of the normal speed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Speed(u32);
+
+impl Speed {
+    pub const NORMAL: Self = Self(100);
+    const MIN: u32 = 50;
+    const MAX: u32 = 300;
+    const STEP: u32 = 10;
+
+    /// Returns `None` if that's too slow or too fast.
+    pub fn new(factor: f64) -> Option<Self> {
+        let speed = (factor * 100.0).round();
+        (f64::from(Self::MIN)..=f64::from(Self::MAX))
+            .contains(&speed)
+            .then_some(Self(speed as u32))
+    }
+
+    /// 1 is normal.
+    pub fn factor(self) -> f64 {
+        f64::from(self.0) / 100.0
+    }
+
+    /// The next faster tenth, if there is one.
+    pub fn faster(self) -> Self {
+        Self(((self.0 / Self::STEP + 1) * Self::STEP).min(Self::MAX))
+    }
+
+    /// The next slower tenth, if there is one.
+    pub fn slower(self) -> Self {
+        Self(((self.0.div_ceil(Self::STEP) - 1) * Self::STEP).max(Self::MIN))
+    }
+}
+
+impl Default for Speed {
+    fn default() -> Self {
+        Self::NORMAL
+    }
+}
+
+impl fmt::Display for Speed {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.0.is_multiple_of(Self::STEP) {
+            true => write!(f, "{:.1}x", self.factor()),
+            false => write!(f, "{:.2}x", self.factor()),
+        }
+    }
 }
 
 /// Which backend plays audio, chosen with `--audio`.
@@ -121,5 +173,21 @@ mod tests {
                 all(target_os = "linux", not(target_env = "musl"))
             ))
         );
+    }
+
+    #[test]
+    fn speeds() {
+        assert_eq!(Speed::new(1.3).unwrap().to_string(), "1.3x");
+        assert_eq!(Speed::new(0.25), None);
+        assert_eq!(Speed::new(f64::NAN), None);
+        let odd = Speed::new(1.25).unwrap();
+        assert_eq!(odd.to_string(), "1.25x");
+        assert_eq!(odd.faster().to_string(), "1.3x");
+        assert_eq!(odd.slower().to_string(), "1.2x");
+        assert_eq!(odd.slower().slower().to_string(), "1.1x");
+        for (end, speed) in [(0.5, Speed::slower as fn(_) -> _), (3.0, Speed::faster)] {
+            let end = Speed::new(end).unwrap();
+            assert_eq!((0..40).fold(Speed::NORMAL, |s, _| speed(s)), end);
+        }
     }
 }

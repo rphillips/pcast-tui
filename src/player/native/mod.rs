@@ -14,6 +14,7 @@ mod output_cpal;
 mod output_pulse;
 mod pipe;
 mod resample;
+mod stretch;
 #[cfg(test)]
 mod tests;
 
@@ -26,7 +27,7 @@ use tokio::runtime::Handle;
 use tokio::sync::mpsc::UnboundedSender;
 use tokio::sync::watch;
 
-use super::{AudioBackend, PlayerEvent};
+use super::{AudioBackend, PlayerEvent, Speed};
 use decode::{Arrived, Decoder};
 use http::HttpSource;
 use pipe::{Next, Pipe};
@@ -56,6 +57,7 @@ pub struct NativePlayer {
 struct Current {
     id: u64,
     session: Option<Session>,
+    speed: Speed,
 }
 
 struct Session {
@@ -101,6 +103,7 @@ impl AudioBackend for NativePlayer {
         let id = {
             let mut current = lock(&self.current);
             current.id += 1;
+            pipe.set_speed(current.speed.factor());
             current.session = Some(Session {
                 pipe: pipe.clone(),
                 cancel,
@@ -139,6 +142,14 @@ impl AudioBackend for NativePlayer {
     fn skip(&self, secs: i64) {
         if let Some(session) = &lock(&self.current).session {
             session.pipe.skip(secs as f64);
+        }
+    }
+
+    fn set_speed(&self, speed: Speed) {
+        let mut current = lock(&self.current);
+        current.speed = speed;
+        if let Some(session) = &current.session {
+            session.pipe.set_speed(speed.factor());
         }
     }
 

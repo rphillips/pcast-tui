@@ -3,8 +3,12 @@
 
 mod archive;
 mod episodes;
+mod help;
+mod info;
 mod new_releases;
+mod notes;
 mod playback;
+mod sort;
 mod up_next;
 
 use std::collections::HashMap;
@@ -23,11 +27,14 @@ use ratatui_image::{Image, protocol::Protocol};
 use tokio::sync::mpsc::{self, UnboundedReceiver};
 
 use crate::artwork::{FOLDER_COVERS, Job, Loaded, Target};
-use crate::player::{self, AudioBackend, BackendKind, PlayerEvent};
+use crate::player::{self, AudioBackend, BackendKind, PlayerEvent, Speed};
 use archive::{Archive, archive_worker, send_archive};
+use help::HelpScreen;
+use info::{InfoScreen, Notes, NotesLoaded};
 use new_releases::NewReleases;
 use pcast_tui::pocketcasts::{Client, Episode, Folder, Podcast, UpNextChange, UpNextProgress};
 use playback::{NowPlaying, PlayerRequest, ProgressUpdate};
+use sort::{EpisodeSort, GridSort};
 use up_next::{UpNextScreen, UpNextState, UpNextSynced};
 
 /// Width of the cover art in terminal columns.
@@ -77,6 +84,8 @@ struct EpisodesLoaded {
 struct EpisodeScreen {
     podcast: usize,
     show_archived: bool,
+    /// Indices into the podcast's episodes, in the order shown.
+    order: Vec<usize>,
     /// Index into the currently visible (filtered) episodes.
     selected: usize,
     /// Table scroll offset and page height from the last render.
@@ -99,6 +108,7 @@ pub struct App {
     /// The folder being viewed, and the root cursor to restore on leaving it.
     open_folder: Option<(usize, Cursor)>,
     cursor: Cursor,
+    grid_sort: GridSort,
     /// Subscribed podcasts by uuid.
     podcast_index: HashMap<String, usize>,
     /// The podcast whose episodes are on screen, if any.
@@ -106,12 +116,22 @@ pub struct App {
     /// Episode lists by podcast uuid (including unsubscribed podcasts that
     /// appear in Up Next).
     episodes: HashMap<String, EpisodeLoad>,
+    /// Orders chosen for episode lists, by podcast uuid.
+    episode_sorts: HashMap<String, EpisodeSort>,
     /// Podcasts (by uuid) whose episodes the run loop should fetch.
     pending_fetches: Vec<String>,
     new_releases: NewReleases,
     archive: Archive,
     up_next: UpNextState,
     up_next_screen: Option<UpNextScreen>,
+    /// The episode page, shown over the list it was opened from.
+    info: Option<InfoScreen>,
+    /// Show notes by episode uuid.
+    notes: HashMap<String, Notes>,
+    /// Episodes (by uuid) whose show notes the run loop should fetch.
+    pending_notes: Vec<String>,
+    /// The shortcuts of the view above, shown in its place.
+    help: Option<HelpScreen>,
     /// Up Next edits for the run loop to send.
     up_next_changes: Vec<UpNextChange>,
     /// Ask the server for the queue even without changes (startup, `r`).
@@ -123,6 +143,7 @@ pub struct App {
     /// Saved positions of queued episodes, from the last Up Next read.
     up_next_progress: HashMap<String, UpNextProgress>,
     now_playing: Option<NowPlaying>,
+    speed: Speed,
     /// Player commands for the run loop to carry out.
     player_requests: Vec<PlayerRequest>,
     /// Progress to save to Pocket Casts, for the run loop to send.
@@ -198,15 +219,20 @@ fn move_in_list(key: KeyCode, selected: &mut usize, page: usize, last: usize) ->
     true
 }
 
+/// Room kept in the footer for what's selected.
+const INFO_WIDTH: u16 = 28;
+
 /// The longest help text that leaves room in the footer for what's selected,
-/// and its width.
-fn fitting_help<'a>(area: Rect, texts: &[&'a str]) -> (&'a str, u16) {
-    const INFO_WIDTH: u16 = 30;
-    texts
+/// and its width. All of them mention `?`, which shows the rest.
+fn fitting_help(area: Rect, texts: &[&str]) -> (String, u16) {
+    let width = |text: &str| text.chars().count() as u16;
+    let help = texts
         .iter()
-        .map(|&text| (text, text.chars().count() as u16))
-        .find(|(_, width)| area.width >= width + INFO_WIDTH)
-        .unwrap_or_default()
+        .map(|text| format!("{text}· ? help "))
+        .find(|text| area.width >= width(text) + INFO_WIDTH)
+        .unwrap_or_else(|| " ? help ".into());
+    let width = width(&help);
+    (help, width)
 }
 
 /// Number of rows that makes `ART_COLS` columns square in pixels.
@@ -247,18 +273,6 @@ impl App {
         }
         root.extend((0..folders.len()).map(Item::Folder));
 
-        let podcast_key = |i: usize| sort_key(podcasts[i].sort_position, &podcasts[i].title);
-        for folder in &mut folders {
-            folder.items.sort_by_cached_key(|item| match *item {
-                Item::Podcast(i) => podcast_key(i),
-                Item::Folder(_) => unreachable!("folders don't nest"),
-            });
-        }
-        root.sort_by_cached_key(|item| match *item {
-            Item::Podcast(i) => podcast_key(i),
-            Item::Folder(f) => sort_key(folders[f].folder.sort_position, &folders[f].folder.name),
-        });
-
         // An empty folder has no collage to load.
         for folder in &mut folders {
             if folder.items.is_empty() {
@@ -286,20 +300,27 @@ impl App {
             root,
             open_folder: None,
             cursor: Cursor::default(),
+            grid_sort: GridSort::default(),
             podcast_index,
             episode_screen: None,
             episodes: HashMap::new(),
+            episode_sorts: HashMap::new(),
             pending_fetches: Vec::new(),
             new_releases: NewReleases::default(),
             archive: Archive::default(),
             up_next: UpNextState::Loading,
             up_next_screen: None,
+            info: None,
+            notes: HashMap::new(),
+            pending_notes: Vec::new(),
+            help: None,
             up_next_changes: Vec::new(),
             up_next_refresh: true,
             up_next_last_request: 0,
             up_next_error: None,
             up_next_progress: HashMap::new(),
             now_playing: None,
+            speed: Speed::NORMAL,
             player_requests: Vec::new(),
             progress_updates: Vec::new(),
             sync_error: None,
@@ -310,8 +331,15 @@ impl App {
             art_total: 0,
             running: true,
         };
+        app.sort_grid();
         app.art_total = app.artwork_jobs().len();
         app
+    }
+
+    /// The speed to start out with.
+    pub fn with_speed(mut self, speed: Speed) -> Self {
+        self.speed = speed;
+        self
     }
 
     /// Artwork to load, with what's visible at the top level first.
@@ -361,6 +389,7 @@ impl App {
         let (episodes_tx, mut episodes_rx) = mpsc::unbounded_channel();
         let (player_tx, mut player_rx) = mpsc::unbounded_channel();
         let (sync_tx, mut sync_rx) = mpsc::unbounded_channel();
+        let (notes_tx, mut notes_rx) = mpsc::unbounded_channel();
         let (releases_tx, mut releases_rx) = mpsc::unbounded_channel();
         let (up_next_req_tx, up_next_req_rx) = mpsc::unbounded_channel();
         let (up_next_tx, mut up_next_rx) = mpsc::unbounded_channel();
@@ -379,7 +408,10 @@ impl App {
                     PlayerRequest::Play { url, start_at } => {
                         if player.is_none() {
                             match player::start(audio, player_tx.clone()) {
-                                Ok(p) => player = Some(p),
+                                Ok(p) => {
+                                    p.set_speed(self.speed);
+                                    player = Some(p);
+                                }
                                 Err(err) => {
                                     self.player_failed(format!("{err:#}"));
                                     continue;
@@ -398,6 +430,11 @@ impl App {
                     PlayerRequest::Skip(secs) => {
                         if let Some(p) = &player {
                             p.skip(secs);
+                        }
+                    }
+                    PlayerRequest::SetSpeed(speed) => {
+                        if let Some(p) = &player {
+                            p.set_speed(speed);
                         }
                     }
                 }
@@ -422,6 +459,18 @@ impl App {
                     let _ = tx.send(EpisodesLoaded {
                         podcast_uuid: uuid,
                         result,
+                    });
+                });
+            }
+
+            for episode_uuid in std::mem::take(&mut self.pending_notes) {
+                let client = client.clone();
+                let tx = notes_tx.clone();
+                tokio::spawn(async move {
+                    let result = client.show_notes(&episode_uuid).await;
+                    let _ = tx.send(NotesLoaded {
+                        episode_uuid,
+                        result: result.map_err(|e| e.to_string()),
                     });
                 });
             }
@@ -455,6 +504,7 @@ impl App {
                     None => self.running = false,
                 },
                 Some(loaded) = episodes_rx.recv() => self.apply_episodes(loaded),
+                Some(loaded) = notes_rx.recv() => self.apply_notes(loaded),
                 Some(result) = archive_rx.recv() => self.apply_archive_result(result),
                 Some(result) = releases_rx.recv() => self.apply_new_releases(result),
                 Some(result) = sync_rx.recv() => self.apply_sync_result(result),
@@ -512,6 +562,7 @@ impl App {
         {
             screen.selected = 0;
             screen.offset = 0;
+            self.sort_episodes();
         }
         self.resolve_now_playing(&loaded.podcast_uuid);
     }
@@ -526,12 +577,14 @@ impl App {
         self.episode_screen = Some(EpisodeScreen {
             podcast,
             show_archived: false,
+            order: Vec::new(),
             selected: 0,
             offset: 0,
             page: 1,
         });
         match self.episodes_for(podcast) {
-            Some(EpisodeLoad::Loaded(_) | EpisodeLoad::Loading) => {}
+            Some(EpisodeLoad::Loaded(_)) => self.sort_episodes(),
+            Some(EpisodeLoad::Loading) => {}
             Some(EpisodeLoad::Failed(_)) | None => self.fetch_episodes(podcast),
         }
     }
@@ -586,6 +639,9 @@ impl App {
     }
 
     fn leave(&mut self) {
+        if self.help.take().is_some() || self.info.take().is_some() {
+            return;
+        }
         if self.up_next_screen.take().is_some() {
             return;
         }
@@ -606,12 +662,16 @@ impl App {
         // Resize events need no handling: the next draw relays out the grid.
     }
 
+    /// Whether the view is the cover grid, of everything or of a folder.
+    fn on_grid(&self) -> bool {
+        self.up_next_screen.is_none()
+            && self.new_releases.screen.is_none()
+            && self.episode_screen.is_none()
+    }
+
     fn handle_key(&mut self, key: KeyEvent) {
         // On the cover grid the plain arrows move the selection.
-        let on_grid = self.up_next_screen.is_none()
-            && self.new_releases.screen.is_none()
-            && self.episode_screen.is_none();
-        let skips = !on_grid || key.modifiers.contains(KeyModifiers::SHIFT);
+        let skips = !self.on_grid() || key.modifiers.contains(KeyModifiers::SHIFT);
         match key.code {
             KeyCode::Left if skips => self.skip(playback::SKIP_BACK_SECS),
             KeyCode::Right if skips => self.skip(playback::SKIP_AHEAD_SECS),
@@ -621,8 +681,20 @@ impl App {
             }
             KeyCode::Esc | KeyCode::Backspace => self.leave(),
             KeyCode::Char(' ') => self.toggle_pause(),
-            KeyCode::Char('u') => self.toggle_up_next_screen(),
-            KeyCode::Char('N') => self.toggle_new_releases_screen(),
+            KeyCode::Char(']') => self.set_speed(self.speed.faster()),
+            KeyCode::Char('[') => self.set_speed(self.speed.slower()),
+            KeyCode::Char('\\') => self.set_speed(Speed::NORMAL),
+            KeyCode::Char('?') => self.toggle_help(),
+            KeyCode::Char('u') => {
+                (self.help, self.info) = (None, None);
+                self.toggle_up_next_screen();
+            }
+            KeyCode::Char('N') => {
+                (self.help, self.info) = (None, None);
+                self.toggle_new_releases_screen();
+            }
+            _ if self.help.is_some() => self.handle_help_key(key),
+            _ if self.info.is_some() => self.handle_info_key(key),
             _ if self.up_next_screen.is_some() => self.handle_up_next_key(key),
             _ if self.new_releases.screen.is_some() => self.handle_new_releases_key(key),
             _ if self.episode_screen.is_some() => self.handle_episode_key(key),
@@ -638,6 +710,7 @@ impl App {
 
         match key.code {
             KeyCode::Enter => self.enter(),
+            KeyCode::Char(key @ ('s' | 'S')) => self.change_grid_sort(key == 'S'),
             KeyCode::Left | KeyCode::Char('h') => *sel = sel.saturating_sub(1),
             KeyCode::Right | KeyCode::Char('l') => *sel = (*sel + 1).min(last),
             KeyCode::Up | KeyCode::Char('k') => *sel = sel.saturating_sub(cols),
@@ -666,7 +739,13 @@ impl App {
 
         self.render_header(f, header);
         self.render_now_playing(f, now_playing);
-        if self.up_next_screen.is_some() {
+        if self.help.is_some() {
+            self.render_help(f, body);
+            self.render_help_footer(f, footer);
+        } else if self.info.is_some() {
+            self.render_info(f, body);
+            self.render_info_footer(f, footer);
+        } else if self.up_next_screen.is_some() {
             self.render_up_next(f, body);
             self.render_up_next_footer(f, footer);
         } else if self.new_releases.screen.is_some() {
@@ -709,6 +788,11 @@ impl App {
                 "  {} subscriptions",
                 self.podcasts.len()
             ))),
+        }
+        if self.on_grid()
+            && let Some(order) = self.grid_sort.label()
+        {
+            spans.push(format!(" · {order}").into());
         }
         if self.art_loaded < self.art_total {
             spans.push(format!("  · artwork {}/{}", self.art_loaded, self.art_total).dark_gray());
@@ -832,7 +916,7 @@ impl App {
 
     fn render_footer(&self, f: &mut Frame, area: Rect) {
         let (pause, skip) = match self.now_playing {
-            Some(_) => (" · Space pause", " · Shift+←→ skip"),
+            Some(_) => (" · Space pause", " · Shift+←→ skip · [ ] speed"),
             None => ("", ""),
         };
         let back = match self.open_folder {
@@ -840,9 +924,10 @@ impl App {
             None => "",
         };
         let full = format!(
-            " ←↓↑→/hjkl move · Enter open{pause}{skip} · N new releases · u up next{back} · q quit "
+            " ←↓↑→/hjkl move · Enter open{pause}{skip} · s sort · N new releases · u up next{back} · q quit "
         );
-        let medium = format!(" Enter open{pause} · N new releases · u up next{back} · q quit ");
+        let medium =
+            format!(" Enter open{pause} · s sort · N new releases · u up next{back} · q quit ");
         let short = format!(" Enter open · N new releases · u up next{back} · q quit ");
         let (help, help_w) = fitting_help(
             area,
@@ -977,6 +1062,13 @@ mod tests {
 
     fn press(app: &mut App, code: KeyCode) {
         app.handle_key(KeyEvent::from(code));
+    }
+
+    /// Play the selected episode, from its page.
+    fn play(app: &mut App) {
+        press(app, KeyCode::Enter);
+        press(app, KeyCode::Enter);
+        press(app, KeyCode::Esc);
     }
 
     #[test]
@@ -1271,7 +1363,7 @@ mod tests {
         app.apply_episodes(loaded(0));
 
         // e1 is unplayed: starts from the beginning.
-        press(&mut app, KeyCode::Enter);
+        play(&mut app);
         assert_eq!(
             requests(&mut app),
             [PlayerRequest::Play {
@@ -1316,7 +1408,7 @@ mod tests {
 
         // e3 is in progress at 1200s: resumes there.
         press(&mut app, KeyCode::Down);
-        press(&mut app, KeyCode::Enter);
+        play(&mut app);
         assert_eq!(
             requests(&mut app),
             [PlayerRequest::Play {
@@ -1333,15 +1425,15 @@ mod tests {
 
         // Enter on the same episode while paused resumes rather than restarts.
         app.apply_player_event(PlayerEvent::Paused(true));
-        press(&mut app, KeyCode::Enter);
+        play(&mut app);
         assert_eq!(requests(&mut app), [PlayerRequest::TogglePause]);
         app.apply_player_event(PlayerEvent::Paused(false));
-        press(&mut app, KeyCode::Enter);
+        play(&mut app);
         assert!(requests(&mut app).is_empty());
 
         // Switching episodes records local progress on the old one.
         press(&mut app, KeyCode::Up);
-        press(&mut app, KeyCode::Enter);
+        play(&mut app);
         assert_eq!(requests(&mut app).len(), 1);
         let Some(EpisodeLoad::Loaded(eps)) = app.episodes_for(0) else {
             panic!("episodes not loaded");
@@ -1401,14 +1493,14 @@ mod tests {
             ]),
         });
 
-        press(&mut app, KeyCode::Enter);
+        play(&mut app);
         assert!(requests(&mut app).is_empty());
         let t = draw(&mut app, 120, 30);
         assert!(format!("{}", t.backend()).contains("✗ Episode nourl"));
         assert!(format!("{}", t.backend()).contains("episode has no audio URL"));
 
         press(&mut app, KeyCode::Down);
-        press(&mut app, KeyCode::Enter);
+        play(&mut app);
         assert_eq!(requests(&mut app).len(), 1);
         app.player_failed("couldn't start mpv; is it installed and on PATH?".into());
         let t = draw(&mut app, 140, 30);
@@ -1418,7 +1510,7 @@ mod tests {
         press(&mut app, KeyCode::Up);
         press(&mut app, KeyCode::Down);
         app.now_playing = None;
-        press(&mut app, KeyCode::Enter);
+        play(&mut app);
         app.apply_player_event(PlayerEvent::FileLoaded);
         app.apply_player_event(PlayerEvent::Exited("mpv exited".into()));
         assert_eq!(
@@ -1447,7 +1539,7 @@ mod tests {
 
         // e3 resumes at 1200s. Nothing is saved while loading.
         press(&mut app, KeyCode::Down);
-        press(&mut app, KeyCode::Enter);
+        play(&mut app);
         app.apply_player_event(PlayerEvent::Paused(true));
         assert!(saved(&mut app).is_empty());
         app.apply_player_event(PlayerEvent::Paused(false));
@@ -1480,7 +1572,7 @@ mod tests {
 
         // On switching episodes: the old one is saved; the new one isn't yet.
         press(&mut app, KeyCode::Up);
-        press(&mut app, KeyCode::Enter);
+        play(&mut app);
         assert_eq!(
             saved(&mut app),
             [("e3".into(), 1271, 3500, PlayingStatus::InProgress)]
@@ -1494,7 +1586,7 @@ mod tests {
         app.apply_episodes(loaded(0));
 
         // Finishing marks the episode played at its full length.
-        press(&mut app, KeyCode::Enter); // e1
+        play(&mut app); // e1
         app.apply_player_event(PlayerEvent::FileLoaded);
         app.apply_player_event(PlayerEvent::Duration(3000));
         app.apply_player_event(PlayerEvent::Position(2999));
@@ -1510,7 +1602,7 @@ mod tests {
 
         // The player dying mid-episode saves where it got to.
         press(&mut app, KeyCode::Down);
-        press(&mut app, KeyCode::Enter); // e3
+        play(&mut app); // e3
         app.apply_player_event(PlayerEvent::FileLoaded);
         app.apply_player_event(PlayerEvent::Position(1210));
         app.apply_player_event(PlayerEvent::Exited("mpv exited".into()));
@@ -1528,7 +1620,7 @@ mod tests {
         let mut app = library();
         press(&mut app, KeyCode::Enter);
         app.apply_episodes(loaded(0));
-        press(&mut app, KeyCode::Enter);
+        play(&mut app);
         app.apply_player_event(PlayerEvent::FileLoaded);
 
         app.apply_sync_result(Err("HTTP request failed".into()));
@@ -1694,7 +1786,7 @@ mod tests {
 
         press(&mut app, KeyCode::Char('u'));
         press(&mut app, KeyCode::Down);
-        press(&mut app, KeyCode::Enter);
+        play(&mut app);
 
         // It moves to the top, as "play now", and plays once prepared.
         assert_eq!(queue_uuids(&app), ["other", "e1"]);
@@ -1725,7 +1817,7 @@ mod tests {
 
         // Enter on the current episode while it plays does nothing.
         app.apply_player_event(PlayerEvent::FileLoaded);
-        press(&mut app, KeyCode::Enter);
+        play(&mut app);
         assert!(requests(&mut app).is_empty());
     }
 
@@ -1895,7 +1987,7 @@ mod tests {
         press(&mut app, KeyCode::Enter);
         app.apply_episodes(loaded(0));
         press(&mut app, KeyCode::Down);
-        press(&mut app, KeyCode::Enter);
+        play(&mut app);
         app.apply_player_event(PlayerEvent::FileLoaded);
         let start = app.now_playing.as_ref().unwrap().position;
         app.apply_player_event(PlayerEvent::Position(start + 20));
@@ -1981,16 +2073,18 @@ mod tests {
             let mut app = episodes_and_queue();
             let screen = format!("{}", draw(&mut app, width, 24).backend());
             assert!(screen.contains("n next · e last · x unqueue"), "{screen}");
+            assert!(screen.contains("? help"), "{screen}");
             press(&mut app, KeyCode::Char('u'));
             let screen = format!("{}", draw(&mut app, width, 24).backend());
             assert!(screen.contains("x remove"), "{screen}");
+            assert!(screen.contains("? help"), "{screen}");
         }
     }
 
     #[test]
     fn the_playing_episode_is_not_queued_again() {
         let mut app = episodes_and_queue();
-        press(&mut app, KeyCode::Enter);
+        play(&mut app);
         let playing = app.playing_uuid().unwrap().to_string();
         changes(&mut app);
         press(&mut app, KeyCode::Char('n'));
@@ -2127,7 +2221,7 @@ mod tests {
         assert_eq!(queue_uuids(&app), ["now", "r2"]);
 
         // Progress shows in the list, and is saved for the right podcast.
-        press(&mut app, KeyCode::Enter);
+        play(&mut app);
         assert_eq!(app.playing_uuid(), Some("r1"));
         assert_eq!(app.now_playing.as_ref().unwrap().podcast_title, "Podcast 1");
         app.apply_player_event(PlayerEvent::FileLoaded);
@@ -2306,5 +2400,371 @@ mod tests {
         app.apply_archive_result(Ok(()));
         assert!(app.archive.error.is_none() && app.archive.unconfirmed.is_empty());
         assert_eq!(app.new_releases_list().len(), 2);
+    }
+
+    #[test]
+    fn brackets_change_the_speed() {
+        let mut app = library().with_speed(Speed::new(1.25).unwrap());
+        server_queue(&mut app, vec![queued("now", "uuid-0")]);
+        let clock = |app: &mut App| {
+            let screen = format!("{}", draw(app, 120, 24).backend());
+            let bar = screen.lines().find(|line| line.contains("Queued now — "));
+            bar.unwrap().to_string()
+        };
+        assert!(clock(&mut app).contains(" 1.25x  0:00"));
+        press(&mut app, KeyCode::Char(']'));
+        press(&mut app, KeyCode::Char('u')); // on any screen
+        press(&mut app, KeyCode::Char('['));
+        assert!(clock(&mut app).contains(" 1.2x  0:00"));
+        press(&mut app, KeyCode::Char('\\'));
+        press(&mut app, KeyCode::Char('\\')); // nothing to change
+        assert!(!clock(&mut app).contains("x  0:00"));
+        let set = |speed| PlayerRequest::SetSpeed(Speed::new(speed).unwrap());
+        assert_eq!(requests(&mut app), [set(1.3), set(1.2), set(1.0)]);
+    }
+
+    #[test]
+    fn help_lists_the_keys_of_the_view() {
+        let mut app = library();
+        server_queue(&mut app, vec![queued("now", "uuid-0")]);
+        // Opens the help, which fits a standard terminal, and closes it.
+        let help = |app: &mut App| {
+            press(app, KeyCode::Char('?'));
+            let screen = format!("{}", draw(app, 80, 24).backend());
+            assert!(screen.contains("Keyboard shortcuts"), "{screen}");
+            assert!(screen.contains("Queued now"), "{screen}");
+            assert!(!screen.contains("scroll"), "{screen}");
+            assert!(screen.contains("Quit"), "{screen}");
+            press(app, KeyCode::Char('?'));
+            assert!(app.help.is_none());
+            screen
+        };
+        let grid = help(&mut app);
+        assert!(grid.contains("Open the podcast or folder") && grid.contains("Shift+← →"));
+        assert!(!grid.contains("Go back") && !grid.contains("Archive"));
+
+        press(&mut app, KeyCode::Enter);
+        app.apply_episodes(loaded(0));
+        let episodes = help(&mut app);
+        assert!(episodes.contains("Show archived episodes") && episodes.contains("Go back"));
+        assert!(!episodes.contains("Shift+"));
+        press(&mut app, KeyCode::Char('A'));
+        assert!(help(&mut app).contains("Hide archived episodes"));
+
+        press(&mut app, KeyCode::Char('N'));
+        assert!(help(&mut app).contains("Close New Releases"));
+        press(&mut app, KeyCode::Char('u'));
+        let up_next = help(&mut app);
+        assert!(up_next.contains("Shift+↑ ↓ or K J") && up_next.contains("Close Up Next"));
+        assert!(up_next.contains("Show New Releases"));
+    }
+
+    #[test]
+    fn keys_while_the_help_is_open() {
+        let mut app = episodes_and_queue();
+        press(&mut app, KeyCode::Char('?'));
+        // The hidden view is left alone.
+        for key in ['a', 'n', 'x', 'A'] {
+            press(&mut app, KeyCode::Char(key));
+        }
+        press(&mut app, KeyCode::Enter);
+        press(&mut app, KeyCode::Down);
+        assert!(changes(&mut app).is_empty() && send_archives(&mut app).is_empty());
+        assert!(requests(&mut app).is_empty());
+        assert_eq!(app.episode_screen.as_ref().unwrap().selected, 0);
+        // Playback keys still work.
+        press(&mut app, KeyCode::Char(']'));
+        assert_eq!(requests(&mut app).len(), 1);
+
+        // It scrolls in a small window.
+        let screen = format!("{}", draw(&mut app, 80, 12).backend());
+        assert!(screen.contains("↑↓ scroll") && !screen.contains("Quit"));
+        press(&mut app, KeyCode::End);
+        let screen = format!("{}", draw(&mut app, 80, 12).backend());
+        assert!(screen.contains("Quit"), "{screen}");
+        for (w, h) in [(1, 1), (10, 3), (20, 5)] {
+            draw(&mut app, w, h);
+        }
+
+        // Esc only closes the help; u goes straight to Up Next.
+        press(&mut app, KeyCode::Esc);
+        assert!(app.help.is_none() && app.episode_screen.is_some());
+        press(&mut app, KeyCode::Char('?'));
+        press(&mut app, KeyCode::Char('u'));
+        assert!(app.help.is_none() && app.up_next_screen.is_some());
+    }
+
+    fn notes(app: &mut App, uuid: &str, result: Result<&str, &str>) {
+        app.apply_notes(NotesLoaded {
+            episode_uuid: uuid.into(),
+            result: result.map(Into::into).map_err(Into::into),
+        });
+    }
+
+    #[test]
+    fn episode_page_shows_details_and_notes() {
+        let mut app = episodes_and_queue();
+        press(&mut app, KeyCode::Down); // e3
+        for key in [KeyCode::Char('i'), KeyCode::Enter] {
+            press(&mut app, key);
+            assert!(app.info.is_some() && requests(&mut app).is_empty());
+            press(&mut app, KeyCode::Esc);
+            assert!(app.info.is_none() && app.episode_screen.is_some());
+        }
+        // Fetched once.
+        assert_eq!(std::mem::take(&mut app.pending_notes), ["e3"]);
+
+        press(&mut app, KeyCode::Char('i'));
+        let show = |app: &mut App| format!("{}", draw(app, 100, 24).backend());
+        let screen = show(&mut app);
+        for text in [
+            "Episode e3",
+            "Podcast 0",
+            "2026-11-26 · 1h 00m · 40m left",
+            "Loading show notes",
+        ] {
+            assert!(screen.contains(text), "{text}: {screen}");
+        }
+        assert!(!screen.contains("Up Next"), "{screen}");
+        notes(&mut app, "e3", Err("offline"));
+        assert!(show(&mut app).contains("offline"));
+        press(&mut app, KeyCode::Char('r'));
+        assert_eq!(app.pending_notes, ["e3"]);
+        let long: String = (0..60).map(|i| format!("<p>Part {i}</p>")).collect();
+        notes(&mut app, "e3", Ok(&long));
+        let screen = show(&mut app);
+        assert!(
+            screen.contains("Part 3 ") && screen.contains("scroll · 0%"),
+            "{screen}"
+        );
+        press(&mut app, KeyCode::End);
+        let screen = show(&mut app);
+        assert!(
+            screen.contains("Part 59") && !screen.contains("Part 3 "),
+            "{screen}"
+        );
+
+        // Its keys work on the episode itself.
+        press(&mut app, KeyCode::Char('n'));
+        press(&mut app, KeyCode::Home);
+        assert!(show(&mut app).contains("Number 1 in Up Next"));
+        press(&mut app, KeyCode::Char('a'));
+        let screen = show(&mut app);
+        assert!(
+            screen.contains("archived") && screen.contains("a unarchive"),
+            "{screen}"
+        );
+        assert_eq!(send_archives(&mut app).len(), 1);
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(app.playing_uuid(), Some("e3"));
+        assert!(matches!(
+            requests(&mut app).as_slice(),
+            [PlayerRequest::Play { start_at: 1200, .. }]
+        ));
+        assert!(show(&mut app).contains("Playing now"));
+
+        for (w, h) in [(1, 1), (10, 5), (40, 10)] {
+            draw(&mut app, w, h);
+        }
+        press(&mut app, KeyCode::Char('?'));
+        let screen = show(&mut app);
+        assert!(
+            screen.contains("Play the episode") && !screen.contains("scroll"),
+            "{screen}"
+        );
+        press(&mut app, KeyCode::Esc);
+        assert!(app.info.is_some());
+        press(&mut app, KeyCode::Char('u'));
+        assert!(app.info.is_none() && app.up_next_screen.is_some());
+    }
+
+    #[test]
+    fn episode_page_stays_on_its_episode() {
+        let mut app = library();
+        server_queue(
+            &mut app,
+            vec![
+                queued("now", "uuid-0"),
+                queued("a", "uuid-1"),
+                queued("b", "uuid-2"),
+            ],
+        );
+        press(&mut app, KeyCode::Char('u'));
+        press(&mut app, KeyCode::Down);
+        press(&mut app, KeyCode::Char('i'));
+        let screen = format!("{}", draw(&mut app, 100, 24).backend());
+        assert!(
+            screen.contains("Queued a") && screen.contains("Number 1"),
+            "{screen}"
+        );
+        notes(&mut app, "a", Ok(""));
+        let screen = format!("{}", draw(&mut app, 100, 24).backend());
+        assert!(screen.contains("no show notes"), "{screen}");
+
+        // The list changes underneath.
+        server_queue(
+            &mut app,
+            vec![queued("now", "uuid-0"), queued("b", "uuid-2")],
+        );
+        app.up_next_changes.clear();
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(app.playing_uuid(), Some("a"));
+        assert_eq!(changes(&mut app), [("now", "a".to_string())]);
+    }
+
+    #[test]
+    fn sorts_the_grid() {
+        let mut app = library();
+        // Latest episodes: 0 none, 1 (in News) newest, 3, then 2 and 4.
+        for (i, title, latest, added) in [
+            (0, "The Zebra", "", "2024"),
+            (1, "Beta", "2026-12-09", "2021"),
+            (2, "alpha", "2026-12-01", "2022"),
+            (3, "Mango", "2026-12-08", "2023"),
+            (4, "Apple", "2026-11-01", "2025"),
+        ] {
+            let podcast = &mut app.podcasts[i].podcast;
+            podcast.title = title.into();
+            podcast.last_episode_published = Some(latest.into());
+            podcast.date_added = Some(added.into());
+        }
+        app.folders[0].folder.date_added = Some("2020".into());
+        let (p, news, empty) = (Item::Podcast, Item::Folder(0), Item::Folder(1));
+        let position = [p(0), news, p(3), empty, p(4)];
+        assert_eq!(app.items(), position);
+        press(&mut app, KeyCode::Char('S')); // not for the user's own order
+        assert_eq!(app.items(), position);
+        press(&mut app, KeyCode::Right);
+
+        press(&mut app, KeyCode::Char('s'));
+        assert_eq!(app.items(), [p(4), empty, p(3), news, p(0)]);
+        assert_eq!(app.selected_item(), Some(news));
+        let screen = format!("{}", draw(&mut app, 120, 30).backend());
+        assert!(screen.contains("5 subscriptions · name A–Z"), "{screen}");
+        assert!(screen.contains("s sort"), "{screen}");
+
+        // Changing it in a folder keeps the place in both grids.
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(app.items(), [p(2), p(1)]);
+        press(&mut app, KeyCode::Char('s'));
+        assert_eq!(app.items(), [p(1), p(2)]);
+        assert_eq!(app.selected_item(), Some(p(2)));
+        press(&mut app, KeyCode::Esc);
+        assert_eq!(app.items(), [news, p(3), p(4), p(0), empty]);
+        assert_eq!(app.selected_item(), Some(news));
+        // Those without an episode stay last.
+        press(&mut app, KeyCode::Char('S'));
+        assert_eq!(app.items(), [p(4), p(3), news, p(0), empty]);
+
+        press(&mut app, KeyCode::Char('s'));
+        assert_eq!(app.items(), [p(4), p(0), p(3), news, empty]);
+        press(&mut app, KeyCode::Char('s'));
+        assert_eq!(app.items(), position);
+    }
+
+    #[test]
+    fn sorts_episodes() {
+        let mut app = library();
+        press(&mut app, KeyCode::Enter);
+        let mut list = loaded(0);
+        let episodes = list.result.as_mut().unwrap();
+        for (episode, (title, duration)) in episodes.iter_mut().zip([
+            ("Banana", Some(100)),
+            ("cherry", Some(300)),
+            ("The Apple", None),
+            ("Date", Some(200)),
+        ]) {
+            (episode.title, episode.duration) = (title.into(), duration);
+        }
+        app.apply_episodes(list);
+        assert_eq!(visible_uuids(&app), ["e1", "e3"]);
+        press(&mut app, KeyCode::Down); // e3
+        press(&mut app, KeyCode::Char('A'));
+        let selected = |app: &App| app.selected_episode().unwrap().uuid.clone();
+
+        press(&mut app, KeyCode::Char('s'));
+        assert_eq!(visible_uuids(&app), ["e4", "e3", "e2", "e1"]);
+        let screen = format!("{}", draw(&mut app, 120, 24).backend());
+        assert!(screen.contains("all episodes · oldest first"), "{screen}");
+        press(&mut app, KeyCode::Char('s'));
+        assert_eq!(visible_uuids(&app), ["e2", "e4", "e1", "e3"]);
+        assert_eq!(selected(&app), "e3");
+        press(&mut app, KeyCode::Char('S'));
+        assert_eq!(visible_uuids(&app), ["e1", "e4", "e2", "e3"]);
+        press(&mut app, KeyCode::Char('s'));
+        assert_eq!(visible_uuids(&app), ["e3", "e1", "e2", "e4"]);
+        assert_eq!(selected(&app), "e3");
+        let screen = format!("{}", draw(&mut app, 120, 24).backend());
+        assert!(screen.contains("all episodes · title A–Z"), "{screen}");
+
+        // Hiding and archiving go by the order on screen.
+        press(&mut app, KeyCode::Down); // e1
+        press(&mut app, KeyCode::Char('A'));
+        assert_eq!(visible_uuids(&app), ["e3", "e1"]);
+        assert_eq!(selected(&app), "e1");
+        press(&mut app, KeyCode::Up);
+        press(&mut app, KeyCode::Char('a'));
+        assert_eq!(visible_uuids(&app), ["e1"]);
+
+        // Kept for this podcast, also when it's fetched again.
+        press(&mut app, KeyCode::Esc);
+        press(&mut app, KeyCode::Enter);
+        press(&mut app, KeyCode::Char('A'));
+        assert_eq!(visible_uuids(&app), ["e3", "e1", "e2", "e4"]);
+        app.apply_episodes(loaded(0));
+        let screen = format!("{}", draw(&mut app, 120, 24).backend());
+        assert!(screen.contains("title A–Z"), "{screen}");
+    }
+
+    #[test]
+    fn episodes_start_in_the_order_saved_in_pocket_casts() {
+        for (saved, first, label) in [
+            (None, "e1", "newest first"),
+            (Some(0), "e1", "title A–Z"),
+            (Some(1), "e3", "title Z–A"),
+            (Some(2), "e3", "oldest first"),
+            (Some(3), "e1", "newest first"),
+            (Some(4), "e1", "shortest first"),
+            (Some(5), "e1", "longest first"),
+            (Some(99), "e1", "newest first"),
+        ] {
+            let mut app = library();
+            app.podcasts[0].podcast.episodes_sort_order = saved;
+            // Fetched before it's opened.
+            app.apply_episodes(loaded(0));
+            press(&mut app, KeyCode::Enter);
+            assert_eq!(visible_uuids(&app)[0], first, "{label}");
+            let screen = format!("{}", draw(&mut app, 120, 24).backend());
+            assert!(screen.contains(label), "{screen}");
+        }
+    }
+
+    #[test]
+    fn sorts_new_releases() {
+        let mut app = library();
+        press(&mut app, KeyCode::Char('N'));
+        press(&mut app, KeyCode::Char('s')); // nothing there yet
+        press(&mut app, KeyCode::Char('s'));
+        press(&mut app, KeyCode::Char('S'));
+        let mut list = releases();
+        list[0].episode.duration = Some(100);
+        app.apply_new_releases(Ok(list.clone()));
+        let uuids = |app: &App| {
+            let list = app.new_releases_list();
+            list.iter()
+                .map(|r| r.episode.uuid.clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(uuids(&app), ["r1", "r2"]); // shortest first
+        press(&mut app, KeyCode::Char('S'));
+        assert_eq!(uuids(&app), ["r2", "r1"]);
+        assert_eq!(app.selected_release().unwrap().episode.uuid, "r1");
+        press(&mut app, KeyCode::Char('s'));
+        assert_eq!(uuids(&app), ["r1", "r2"]);
+        let screen = format!("{}", draw(&mut app, 120, 24).backend());
+        assert!(screen.contains("2 episodes · podcast A–Z"), "{screen}");
+        app.apply_new_releases(Ok(list));
+        press(&mut app, KeyCode::Char('S'));
+        assert_eq!(uuids(&app), ["r2", "r1"]);
     }
 }

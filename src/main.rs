@@ -30,12 +30,12 @@ struct Options {
 async fn main() -> anyhow::Result<()> {
     let opts = Options::parse();
 
-    let login = config::login()?;
+    let settings = config::load()?;
 
     eprintln!("Logging in to Pocket Casts…");
     let client = pocketcasts::Client::new()?;
     client
-        .login(&login.email, &login.password)
+        .login(&settings.email, &settings.password)
         .await
         .context("login failed")?;
 
@@ -51,7 +51,7 @@ async fn main() -> anyhow::Result<()> {
     let font = picker.font_size();
     let art_size = app::art_size(font.width, font.height);
 
-    let app = App::new(list.podcasts, list.folders, art_size);
+    let app = App::new(list.podcasts, list.folders, art_size).with_speed(settings.speed);
     let jobs = app.artwork_jobs();
 
     let client = Arc::new(client);
