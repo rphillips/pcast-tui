@@ -1,0 +1,33 @@
+[package]
+name = "pcast-tui"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+anyhow = "1.0.105"
+async-trait = "0.1.92"
+clap = { version = "4.6.10", features = ["derive"] }
+crossterm = { version = "0.29.0", features = ["event-stream"] }
+dirs = "7.0.0"
+futures = "0.3.34"
+http = "1.6.0"
+image = "0.25.10"
+ratatui = "0.30.2"
+ratatui-image = { version = "12.0.0", default-features = false, features = ["image-defaults", "crossterm"] }
+reqwest = { version = "0.13.5", features = ["json", "gzip"] }
+reqwest-middleware = { version = "0.5.2", features = ["json"] }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+thiserror = "2.0.21"
+tokio = { version = "1.54.2", features = ["macros", "rt-multi-thread", "fs", "sync", "process", "net", "io-util", "time"] }
+
+# For the native audio backend, which the static (musl) builds leave out.
+# Keep these conditions in step with those in src/player/mod.rs.
+[target.'cfg(any(windows, target_os = "macos", all(target_os = "linux", not(target_env = "musl"))))'.dependencies]
+symphonia = { version = "0.6.1", default-features = false, features = ["opt-simd", "id3v2", "mp3", "aac", "isomp4", "ogg", "vorbis", "flac", "wav", "pcm"] }
+
+[target.'cfg(all(target_os = "linux", not(target_env = "musl")))'.dependencies]
+pulseaudio = "0.3.2"
+
+[target.'cfg(any(windows, target_os = "macos"))'.dependencies]
+cpal = "0.18.2"

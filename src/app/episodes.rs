@@ -1,0 +1,361 @@
+//! The episode list screen: cover art and details on the left, a table of
+//! episodes on the right. Archived episodes are hidden until `A` is pressed.
+
+use crossterm::event::{KeyCode, KeyEvent};
+use ratatui::{
+    Frame,
+    layout::{Constraint, Layout, Rect},
+    style::{Color, Modifier, Style, Stylize},
+    text::{Line, Span},
+    widgets::{Block, BorderType, Cell, Paragraph, Row, Table, TableState, Wrap},
+};
+use ratatui_image::Image;
+
+use super::{App, Art, EpisodeLoad};
+use pcast_tui::pocketcasts::{Episode, PlayingStatus};
+
+/// Below this body width the details panel is dropped.
+const MIN_WIDTH_FOR_DETAILS: u16 = 70;
+
+impl App {
+    /// Episodes on screen, honouring the archived filter.
+    pub(super) fn visible_episodes(&self) -> Vec<&Episode> {
+        let Some(screen) = &self.episode_screen else {
+            return Vec::new();
+        };
+        match self.episodes_for(screen.podcast) {
+            Some(EpisodeLoad::Loaded(eps)) => eps
+                .iter()
+                .filter(|e| screen.show_archived || !e.archived)
+                .collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    pub(super) fn selected_episode(&self) -> Option<&Episode> {
+        let selected = self.episode_screen.as_ref()?.selected;
+        self.visible_episodes().get(selected).copied()
+    }
+
+    pub(super) fn handle_episode_key(&mut self, key: KeyEvent) {
+        let len = self.visible_episodes().len();
+        let Some(screen) = &mut self.episode_screen else {
+            return;
+        };
+        let last = len.saturating_sub(1);
+        let page = screen.page.max(1);
+        let sel = &mut screen.selected;
+
+        match key.code {
+            KeyCode::Up | KeyCode::Char('k') => *sel = sel.saturating_sub(1),
+            KeyCode::Down | KeyCode::Char('j') => *sel = (*sel + 1).min(last),
+            KeyCode::PageUp => *sel = sel.saturating_sub(page),
+            KeyCode::PageDown => *sel = (*sel + page).min(last),
+            KeyCode::Home | KeyCode::Char('g') => *sel = 0,
+            KeyCode::End | KeyCode::Char('G') => *sel = last,
+            KeyCode::Char('A') => self.toggle_archived(),
+            KeyCode::Enter => {
+                let podcast = screen.podcast;
+                if let Some(episode) = self.selected_episode().cloned() {
+                    self.play_episode(podcast, &episode);
+                }
+            }
+            KeyCode::Char('r') => {
+                let podcast = screen.podcast;
+                self.fetch_episodes(podcast);
+            }
+            _ => {}
+        }
+    }
+
+    /// Flip the archived filter, keeping the selection on the same episode or,
+    /// if it's now hidden, on the next visible one.
+    fn toggle_archived(&mut self) {
+        let Some(screen) = &self.episode_screen else {
+            return;
+        };
+        let Some(EpisodeLoad::Loaded(all)) = self.episodes_for(screen.podcast) else {
+            if let Some(screen) = &mut self.episode_screen {
+                screen.show_archived = !screen.show_archived;
+            }
+            return;
+        };
+
+        let selected_uuid = self.selected_episode().map(|e| e.uuid.clone());
+        let show_archived = !screen.show_archived;
+        let position = selected_uuid
+            .and_then(|uuid| all.iter().position(|e| e.uuid == uuid))
+            .unwrap_or(0);
+        let visible = |e: &Episode| show_archived || !e.archived;
+        let new_len = all.iter().filter(|e| visible(e)).count();
+        let new_selected = all[..position]
+            .iter()
+            .filter(|e| visible(e))
+            .count()
+            .min(new_len.saturating_sub(1));
+
+        if let Some(screen) = &mut self.episode_screen {
+            screen.show_archived = show_archived;
+            screen.selected = new_selected;
+        }
+    }
+
+    pub(super) fn render_episodes(&mut self, f: &mut Frame, area: Rect) {
+        let Some(screen) = &self.episode_screen else {
+            return;
+        };
+        let podcast = screen.podcast;
+
+        let list_area = if area.width >= MIN_WIDTH_FOR_DETAILS {
+            let [details, list] = Layout::horizontal([
+                Constraint::Length(self.art_size.width + 4),
+                Constraint::Fill(1),
+            ])
+            .areas(area);
+            self.render_details(f, details, podcast);
+            list
+        } else {
+            area
+        };
+
+        self.render_episode_table(f, list_area);
+    }
+
+    fn render_details(&self, f: &mut Frame, area: Rect, podcast: usize) {
+        let entry = &self.podcasts[podcast];
+        let block = Block::bordered()
+            .border_type(BorderType::Rounded)
+            .border_style(Style::new().dark_gray());
+        let inner = block.inner(area).inner(ratatui::layout::Margin::new(1, 0));
+        f.render_widget(block, area);
+
+        let [art_area, _, text_area] = Layout::vertical([
+            Constraint::Length(self.art_size.height),
+            Constraint::Length(1),
+            Constraint::Fill(1),
+        ])
+        .areas(inner);
+
+        if let Art::Ready(proto) = &entry.art {
+            let size = proto.size();
+            let x = art_area.x + art_area.width.saturating_sub(size.width) / 2;
+            let rect = Rect::new(x, art_area.y, size.width, size.height).intersection(art_area);
+            f.render_widget(Image::new(proto), rect);
+        }
+
+        let p = &entry.podcast;
+        let mut lines = vec![Line::from(p.title.as_str().bold())];
+        if !p.author.is_empty() {
+            lines.push(Line::from(p.author.as_str()).dark_gray());
+        }
+        lines.push(Line::default());
+
+        if let Some(EpisodeLoad::Loaded(eps)) = self.episodes_for(podcast) {
+            let archived = eps.iter().filter(|e| e.archived).count();
+            lines.push(Line::from(format!("{} episodes", eps.len())));
+            lines.push(Line::from(format!("{} unarchived", eps.len() - archived)));
+            lines.push(Line::from(format!("{archived} archived")).dark_gray());
+            lines.push(Line::default());
+        }
+
+        lines.push(Line::from(vec![
+            status_icon(PlayingStatus::NotPlayed),
+            " new  ".dark_gray(),
+            status_icon(PlayingStatus::InProgress),
+            " started".dark_gray(),
+        ]));
+        lines.push(Line::from(vec![
+            status_icon(PlayingStatus::Played),
+            " played  ".dark_gray(),
+            "★".yellow(),
+            " starred".dark_gray(),
+        ]));
+
+        f.render_widget(Paragraph::new(lines).wrap(Wrap { trim: true }), text_area);
+    }
+
+    fn render_episode_table(&mut self, f: &mut Frame, area: Rect) {
+        let Some(screen) = &self.episode_screen else {
+            return;
+        };
+        let show_archived = screen.show_archived;
+        let filter = if show_archived {
+            " all episodes "
+        } else {
+            " unarchived episodes "
+        };
+        let block = Block::bordered()
+            .border_type(BorderType::Rounded)
+            .border_style(Style::new().dark_gray())
+            .title(Line::from(filter).bold().white());
+        let inner = block.inner(area);
+        f.render_widget(block, area);
+
+        let load = self.episodes_for(screen.podcast);
+        let message = match load {
+            None | Some(EpisodeLoad::Loading) => Some("Loading episodes…".to_string()),
+            Some(EpisodeLoad::Failed(err)) => Some(format!(
+                "Couldn't load episodes: {err}\n\nPress r to retry."
+            )),
+            Some(EpisodeLoad::Loaded(all)) if self.visible_episodes().is_empty() => {
+                Some(if all.is_empty() {
+                    "This podcast has no episodes.".to_string()
+                } else {
+                    "No unarchived episodes.\n\nPress A to show archived episodes.".to_string()
+                })
+            }
+            Some(EpisodeLoad::Loaded(_)) => None,
+        };
+        if let Some(message) = message {
+            let [mid] = Layout::vertical([Constraint::Length(3)])
+                .flex(ratatui::layout::Flex::Center)
+                .areas(inner);
+            f.render_widget(
+                Paragraph::new(message)
+                    .centered()
+                    .dark_gray()
+                    .wrap(Wrap { trim: true }),
+                mid,
+            );
+            return;
+        }
+
+        let (offset, selected) = (screen.offset, screen.selected);
+        let playing = self.playing_uuid();
+        let rows: Vec<Row> = self
+            .visible_episodes()
+            .into_iter()
+            .map(|ep| episode_row(ep, playing == Some(ep.uuid.as_str())))
+            .collect();
+        let table = Table::new(
+            rows,
+            [
+                Constraint::Length(1),
+                Constraint::Length(1),
+                Constraint::Length(10),
+                Constraint::Fill(1),
+                Constraint::Length(11),
+            ],
+        )
+        .header(
+            Row::new([
+                Cell::from(""),
+                Cell::from(""),
+                Cell::from("Published"),
+                Cell::from("Title"),
+                Cell::from(Line::from("Length").right_aligned()),
+            ])
+            .style(Style::new().dark_gray().add_modifier(Modifier::BOLD)),
+        )
+        .column_spacing(1)
+        .row_highlight_style(Style::new().fg(Color::Black).bg(Color::Yellow))
+        .highlight_symbol("▶ ");
+
+        let mut state = TableState::default()
+            .with_offset(offset)
+            .with_selected(Some(selected));
+        f.render_stateful_widget(table, inner, &mut state);
+
+        if let Some(screen) = &mut self.episode_screen {
+            screen.offset = state.offset();
+            // One row is the header.
+            screen.page = usize::from(inner.height.saturating_sub(1)).max(1);
+        }
+    }
+
+    pub(super) fn render_episodes_footer(&self, f: &mut Frame, area: Rect) {
+        let show_archived = self
+            .episode_screen
+            .as_ref()
+            .is_some_and(|s| s.show_archived);
+        let help = if show_archived {
+            " ↑↓ move · Enter play · Space pause · ←→ skip · A hide archived · r refresh · u up next · Esc back · q quit "
+        } else {
+            " ↑↓ move · Enter play · Space pause · ←→ skip · A show archived · r refresh · u up next · Esc back · q quit "
+        };
+        let help_w = help.chars().count() as u16;
+        let help_w = if area.width >= help_w + 30 { help_w } else { 0 };
+        let [info_area, help_area] =
+            Layout::horizontal([Constraint::Fill(1), Constraint::Length(help_w)]).areas(area);
+
+        if let Some(ep) = self.selected_episode() {
+            let mut spans = vec![Span::raw(" "), ep.title.as_str().bold()];
+            if let Some(remaining) = ep.remaining() {
+                spans.push(format!(" — {} left", fmt_duration(remaining)).yellow());
+            }
+            f.render_widget(Line::from(spans), info_area);
+        }
+        f.render_widget(Line::from(help).dark_gray().right_aligned(), help_area);
+    }
+}
+
+fn status_icon(status: PlayingStatus) -> Span<'static> {
+    match status {
+        PlayingStatus::NotPlayed => "●".cyan(),
+        PlayingStatus::InProgress => "◐".yellow(),
+        PlayingStatus::Played => "✓".dark_gray(),
+    }
+}
+
+fn episode_row(ep: &Episode, playing: bool) -> Row<'_> {
+    let date = ep
+        .published
+        .as_deref()
+        .map(|p| p.get(..10).unwrap_or(p))
+        .unwrap_or("");
+    let length = match (ep.remaining(), ep.duration) {
+        (Some(left), _) => format!("{} left", fmt_duration(left)),
+        (None, Some(d)) => fmt_duration(d),
+        (None, None) => String::new(),
+    };
+
+    let mut title = vec![Span::raw(ep.title.as_str())];
+    if ep.archived {
+        title.push(" · archived".italic());
+    }
+
+    let style = if ep.archived || ep.status == PlayingStatus::Played {
+        Style::new().dark_gray()
+    } else {
+        Style::new()
+    };
+
+    Row::new([
+        Cell::from(if playing {
+            "♪".green().bold()
+        } else {
+            status_icon(ep.status)
+        }),
+        Cell::from(if ep.starred {
+            "★".yellow()
+        } else {
+            "".into()
+        }),
+        Cell::from(date),
+        Cell::from(Line::from(title)),
+        Cell::from(Line::from(length).right_aligned()),
+    ])
+    .style(style)
+}
+
+/// "1h 03m", "52m" or "45s".
+fn fmt_duration(secs: u64) -> String {
+    let (h, m) = (secs / 3600, (secs % 3600) / 60);
+    match (h, m) {
+        (0, 0) => format!("{secs}s"),
+        (0, m) => format!("{m}m"),
+        (h, m) => format!("{h}h {m:02}m"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn durations() {
+        assert_eq!(fmt_duration(45), "45s");
+        assert_eq!(fmt_duration(52 * 60 + 10), "52m");
+        assert_eq!(fmt_duration(3600 + 3 * 60), "1h 03m");
+    }
+}
