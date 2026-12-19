@@ -2,6 +2,8 @@ mod app;
 mod artwork;
 mod config;
 mod player;
+#[cfg(test)]
+mod test_server;
 
 use std::sync::Arc;
 
