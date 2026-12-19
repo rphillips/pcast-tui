@@ -83,6 +83,17 @@ The password is stored as plain text, so keep this file out of backups and
 dotfiles repositories that others can read. If you create the file yourself,
 make it private with `chmod 600 ~/.config/pcast-tui/config.yaml`.
 
+### Playback speed
+
+To always start at another speed, add it to the config file:
+
+```yaml
+speed: 1.3
+```
+
+It can be from 0.5 to 3. Voices keep their normal pitch with both audio
+backends.
+
 ### Environment variables
 
 | Variable | Value |
@@ -130,6 +141,8 @@ get a rougher version drawn with block characters.
 | `Space` | Play or pause |
 | `←` `→` | Skip back 10 seconds, or ahead 30 (except on the cover grid) |
 | `Shift`+`←` `→` | The same, from any screen |
+| `]` `[` | Play faster or slower, in steps of 0.1 from 0.5x to 3x |
+| `\` | Play at normal speed |
 | `Esc` or `Backspace` | Go back |
 | `N` | Show or hide New Releases: recent episodes of all your podcasts |
 | `u` | Show or hide Up Next |

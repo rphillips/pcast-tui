@@ -209,7 +209,8 @@ impl App {
         let (help, help_w) = super::fitting_help(
             area,
             &[
-                " ↑↓ move · Enter play · n next · e last · x unqueue · a archive · Space pause · ←→ skip · r refresh · u up next · Esc back · q quit ",
+                " ↑↓ move · Enter play · n next · e last · x unqueue · a archive · Space pause · ←→ skip · [ ] speed · r refresh · u up next · Esc back · q quit ",
+                " Enter play · n next · e last · x unqueue · a archive · [ ] speed · r refresh · u up next · Esc back ",
                 " Enter play · n next · e last · x unqueue · a archive · r refresh · u up next · Esc back ",
                 " n next · e last · x unqueue · a archive ",
             ],

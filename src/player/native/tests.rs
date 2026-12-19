@@ -441,6 +441,27 @@ async fn survives_dropped_connections() {
 /// Plays silence through the real audio system. Run with
 /// `cargo test -- --ignored`.
 #[tokio::test(flavor = "multi_thread")]
+async fn plays_at_the_chosen_speed() {
+    let server = serve(wav(60), GOOD).await;
+    let url = format!("{}/audio.wav", server.url);
+    let (player, mut rx) = player();
+    // Kept from before the first episode, and for the next.
+    player.set_speed(Speed::new(3.0).unwrap());
+    for _ in 0..2 {
+        player.play(&url, 0);
+        reach(&mut rx, 3).await;
+        player.skip(30);
+        assert!((32..=35).contains(&next_position(&mut rx).await));
+        player.skip(-10);
+        assert!((22..=26).contains(&next_position(&mut rx).await));
+        assert_eq!(
+            until_end(&mut rx).await.last(),
+            Some(&PlayerEvent::Finished)
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs an audio output"]
 async fn plays_through_the_audio_system() {
     let mut file = wav(3);
@@ -453,6 +474,14 @@ async fn plays_through_the_audio_system() {
     assert_played(&until_end(&mut rx).await, 3, 1);
     let took = started.elapsed().as_secs_f64();
     assert!((1.9..4.0).contains(&took), "took {took}s for 2s of audio");
+
+    player.set_speed(Speed::new(2.0).unwrap());
+    let started = Instant::now();
+    player.play(&format!("{}/audio.wav", server.url), 0);
+    assert_played(&until_end(&mut rx).await, 3, 0);
+    let took = started.elapsed().as_secs_f64();
+    assert!((1.4..2.8).contains(&took), "took {took}s for 3s at 2x");
+    player.set_speed(Speed::NORMAL);
 
     player.play(&format!("{}/audio.wav", server.url), 0);
     reach(&mut rx, 1).await;

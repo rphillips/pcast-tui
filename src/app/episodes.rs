@@ -272,13 +272,16 @@ impl App {
             _ => "archive",
         };
         let full = format!(
-            " ↑↓ move · Enter play · n next · e last · x unqueue · a {archive} · Space pause · ←→ skip · A {archived} archived · r refresh · u up next · Esc back · q quit "
+            " ↑↓ move · Enter play · n next · e last · x unqueue · a {archive} · Space pause · ←→ skip · [ ] speed · A {archived} archived · r refresh · u up next · Esc back · q quit "
         );
         let short = format!(
             " Enter play · n next · e last · x unqueue · a {archive} · A {archived} archived · u up next · Esc back "
         );
+        let medium = format!(
+            " Enter play · n next · e last · x unqueue · a {archive} · [ ] speed · A {archived} archived · u up next · Esc back "
+        );
         let shorter = format!(" n next · e last · x unqueue · a {archive} ");
-        let (help, help_w) = super::fitting_help(area, &[&full, &short, &shorter]);
+        let (help, help_w) = super::fitting_help(area, &[&full, &medium, &short, &shorter]);
         let [info_area, help_area] =
             Layout::horizontal([Constraint::Fill(1), Constraint::Length(help_w)]).areas(area);
 

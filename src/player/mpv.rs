@@ -16,7 +16,7 @@ use tokio::io::{AsyncBufReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::process::{Child, Command};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
-use super::{AudioBackend, PlayerEvent};
+use super::{AudioBackend, PlayerEvent, Speed};
 
 /// How long to wait for mpv to create its IPC socket.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
@@ -104,6 +104,12 @@ impl AudioBackend for MpvPlayer {
 
     fn skip(&self, secs: i64) {
         self.send(json!({ "command": ["seek", secs, "relative+exact"] }));
+    }
+
+    fn set_speed(&self, speed: Speed) {
+        // mpv keeps the pitch unless told otherwise, and keeps the speed for
+        // the next files.
+        self.send(json!({ "command": ["set_property", "speed", speed.factor()] }));
     }
 }
 
@@ -393,7 +399,6 @@ mod tests {
             }
         })
         .await;
-        let _ = std::fs::remove_file(&wav);
         assert!(finished.is_ok(), "timed out; events: {seen:?}");
 
         let loaded = seen.iter().position(|e| *e == PlayerEvent::FileLoaded);
@@ -410,5 +415,26 @@ mod tests {
             .collect();
         assert!(positions.iter().all(|&s| s >= 1), "{seen:?}");
         assert!(positions.contains(&2), "{seen:?}");
+
+        // The speed is kept from one file to the next.
+        player.set_speed(Speed::new(3.0).unwrap());
+        for _ in 0..2 {
+            player.play(wav.to_str().unwrap(), 0);
+            let mut loaded = None;
+            let finished = tokio::time::timeout(Duration::from_secs(15), async {
+                while let Some(event) = rx.recv().await {
+                    match event {
+                        PlayerEvent::FileLoaded => loaded = Some(std::time::Instant::now()),
+                        PlayerEvent::Finished => break,
+                        PlayerEvent::Exited(err) => panic!("{err}"),
+                        _ => {}
+                    }
+                }
+            });
+            finished.await.expect("timed out");
+            let took = loaded.expect("never loaded").elapsed().as_secs_f64();
+            assert!((0.5..2.5).contains(&took), "took {took}s for 3s at 3x");
+        }
+        let _ = std::fs::remove_file(&wav);
     }
 }

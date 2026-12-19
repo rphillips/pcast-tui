@@ -25,6 +25,7 @@ tokio = { version = "1.54.2", features = ["macros", "rt-multi-thread", "fs", "sy
 # For the native audio backend, which the static (musl) builds leave out.
 # Keep these conditions in step with those in src/player/mod.rs.
 [target.'cfg(any(windows, target_os = "macos", all(target_os = "linux", not(target_env = "musl"))))'.dependencies]
+libsonic = "0.1.1"
 symphonia = { version = "0.6.1", default-features = false, features = ["opt-simd", "id3v2", "mp3", "aac", "isomp4", "ogg", "vorbis", "flac", "wav", "pcm"] }
 
 [target.'cfg(all(target_os = "linux", not(target_env = "musl")))'.dependencies]

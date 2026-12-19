@@ -23,7 +23,7 @@ use ratatui_image::{Image, protocol::Protocol};
 use tokio::sync::mpsc::{self, UnboundedReceiver};
 
 use crate::artwork::{FOLDER_COVERS, Job, Loaded, Target};
-use crate::player::{self, AudioBackend, BackendKind, PlayerEvent};
+use crate::player::{self, AudioBackend, BackendKind, PlayerEvent, Speed};
 use archive::{Archive, archive_worker, send_archive};
 use new_releases::NewReleases;
 use pcast_tui::pocketcasts::{Client, Episode, Folder, Podcast, UpNextChange, UpNextProgress};
@@ -123,6 +123,7 @@ pub struct App {
     /// Saved positions of queued episodes, from the last Up Next read.
     up_next_progress: HashMap<String, UpNextProgress>,
     now_playing: Option<NowPlaying>,
+    speed: Speed,
     /// Player commands for the run loop to carry out.
     player_requests: Vec<PlayerRequest>,
     /// Progress to save to Pocket Casts, for the run loop to send.
@@ -300,6 +301,7 @@ impl App {
             up_next_error: None,
             up_next_progress: HashMap::new(),
             now_playing: None,
+            speed: Speed::NORMAL,
             player_requests: Vec::new(),
             progress_updates: Vec::new(),
             sync_error: None,
@@ -312,6 +314,12 @@ impl App {
         };
         app.art_total = app.artwork_jobs().len();
         app
+    }
+
+    /// The speed to start out with.
+    pub fn with_speed(mut self, speed: Speed) -> Self {
+        self.speed = speed;
+        self
     }
 
     /// Artwork to load, with what's visible at the top level first.
@@ -379,7 +387,10 @@ impl App {
                     PlayerRequest::Play { url, start_at } => {
                         if player.is_none() {
                             match player::start(audio, player_tx.clone()) {
-                                Ok(p) => player = Some(p),
+                                Ok(p) => {
+                                    p.set_speed(self.speed);
+                                    player = Some(p);
+                                }
                                 Err(err) => {
                                     self.player_failed(format!("{err:#}"));
                                     continue;
@@ -398,6 +409,11 @@ impl App {
                     PlayerRequest::Skip(secs) => {
                         if let Some(p) = &player {
                             p.skip(secs);
+                        }
+                    }
+                    PlayerRequest::SetSpeed(speed) => {
+                        if let Some(p) = &player {
+                            p.set_speed(speed);
                         }
                     }
                 }
@@ -621,6 +637,9 @@ impl App {
             }
             KeyCode::Esc | KeyCode::Backspace => self.leave(),
             KeyCode::Char(' ') => self.toggle_pause(),
+            KeyCode::Char(']') => self.set_speed(self.speed.faster()),
+            KeyCode::Char('[') => self.set_speed(self.speed.slower()),
+            KeyCode::Char('\\') => self.set_speed(Speed::NORMAL),
             KeyCode::Char('u') => self.toggle_up_next_screen(),
             KeyCode::Char('N') => self.toggle_new_releases_screen(),
             _ if self.up_next_screen.is_some() => self.handle_up_next_key(key),
@@ -832,7 +851,7 @@ impl App {
 
     fn render_footer(&self, f: &mut Frame, area: Rect) {
         let (pause, skip) = match self.now_playing {
-            Some(_) => (" · Space pause", " · Shift+←→ skip"),
+            Some(_) => (" · Space pause", " · Shift+←→ skip · [ ] speed"),
             None => ("", ""),
         };
         let back = match self.open_folder {
@@ -2306,5 +2325,26 @@ mod tests {
         app.apply_archive_result(Ok(()));
         assert!(app.archive.error.is_none() && app.archive.unconfirmed.is_empty());
         assert_eq!(app.new_releases_list().len(), 2);
+    }
+
+    #[test]
+    fn brackets_change_the_speed() {
+        let mut app = library().with_speed(Speed::new(1.25).unwrap());
+        server_queue(&mut app, vec![queued("now", "uuid-0")]);
+        let clock = |app: &mut App| {
+            let screen = format!("{}", draw(app, 120, 24).backend());
+            let bar = screen.lines().find(|line| line.contains("Queued now — "));
+            bar.unwrap().to_string()
+        };
+        assert!(clock(&mut app).contains(" 1.25x  0:00"));
+        press(&mut app, KeyCode::Char(']'));
+        press(&mut app, KeyCode::Char('u')); // on any screen
+        press(&mut app, KeyCode::Char('['));
+        assert!(clock(&mut app).contains(" 1.2x  0:00"));
+        press(&mut app, KeyCode::Char('\\'));
+        press(&mut app, KeyCode::Char('\\')); // nothing to change
+        assert!(!clock(&mut app).contains("x  0:00"));
+        let set = |speed| PlayerRequest::SetSpeed(Speed::new(speed).unwrap());
+        assert_eq!(requests(&mut app), [set(1.3), set(1.2), set(1.0)]);
     }
 }

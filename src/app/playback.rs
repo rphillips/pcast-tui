@@ -23,7 +23,7 @@ use ratatui::{
 };
 
 use super::{App, EpisodeLoad};
-use crate::player::PlayerEvent;
+use crate::player::{PlayerEvent, Speed};
 use pcast_tui::pocketcasts::{Episode, PlayingStatus, UpNextEpisode};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -35,6 +35,7 @@ pub(super) enum PlayerRequest {
     TogglePause,
     /// Move by this many seconds.
     Skip(i64),
+    SetSpeed(Speed),
 }
 
 pub(super) const SKIP_AHEAD_SECS: i64 = 30;
@@ -284,6 +285,14 @@ impl App {
         }
     }
 
+    /// Play this and later episodes at another speed.
+    pub(super) fn set_speed(&mut self, speed: Speed) {
+        if speed != self.speed {
+            self.speed = speed;
+            self.player_requests.push(PlayerRequest::SetSpeed(speed));
+        }
+    }
+
     /// Clear the current episode, silencing the player. Returns whether it
     /// was playing, or about to.
     pub(super) fn stop_now_playing(&mut self) -> bool {
@@ -468,6 +477,10 @@ impl App {
             spans.push(format!("  ⚠ progress not saved: {err}").red());
         }
 
+        let speed = match self.speed {
+            Speed::NORMAL => String::new(),
+            speed => format!(" {speed} "),
+        };
         let time = match np.duration {
             Some(d) => format!(" {} / {} ", fmt_clock(np.position), fmt_clock(d)),
             None => format!(" {} ", fmt_clock(np.position)),
@@ -477,7 +490,7 @@ impl App {
         let [info, gauge, clock] = Layout::horizontal([
             Constraint::Percentage(if show_gauge { 55 } else { 100 }),
             Constraint::Fill(1),
-            Constraint::Length(time.chars().count() as u16),
+            Constraint::Length((speed.len() + time.len()) as u16),
         ])
         .areas(area);
 
@@ -498,7 +511,8 @@ impl App {
             );
         }
         if !matches!(np.state, PlayState::Failed(_)) {
-            f.render_widget(Line::from(time).dark_gray(), clock);
+            let spans = vec![speed.yellow(), time.dark_gray()];
+            f.render_widget(Line::from(spans), clock);
         }
     }
 }
