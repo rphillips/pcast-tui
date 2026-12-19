@@ -1,7 +1,9 @@
 //! Ratatui front end: a scrollable grid of podcast cover art, with folders,
 //! a per-podcast episode list, and the Up Next queue.
 
+mod archive;
 mod episodes;
+mod new_releases;
 mod playback;
 mod up_next;
 
@@ -22,6 +24,8 @@ use tokio::sync::mpsc::{self, UnboundedReceiver};
 
 use crate::artwork::{FOLDER_COVERS, Job, Loaded, Target};
 use crate::player::{self, AudioBackend, BackendKind, PlayerEvent};
+use archive::{Archive, archive_worker, send_archive};
+use new_releases::NewReleases;
 use pcast_tui::pocketcasts::{Client, Episode, Folder, Podcast, UpNextChange, UpNextProgress};
 use playback::{NowPlaying, PlayerRequest, ProgressUpdate};
 use up_next::{UpNextScreen, UpNextState, UpNextSynced};
@@ -104,6 +108,8 @@ pub struct App {
     episodes: HashMap<String, EpisodeLoad>,
     /// Podcasts (by uuid) whose episodes the run loop should fetch.
     pending_fetches: Vec<String>,
+    new_releases: NewReleases,
+    archive: Archive,
     up_next: UpNextState,
     up_next_screen: Option<UpNextScreen>,
     /// Up Next edits for the run loop to send.
@@ -174,6 +180,22 @@ async fn up_next_worker(
             break;
         }
     }
+}
+
+/// Move the selection in a list for the usual keys. Returns whether `key` was
+/// one of them.
+fn move_in_list(key: KeyCode, selected: &mut usize, page: usize, last: usize) -> bool {
+    let page = page.max(1);
+    *selected = match key {
+        KeyCode::Up | KeyCode::Char('k') => selected.saturating_sub(1),
+        KeyCode::Down | KeyCode::Char('j') => (*selected + 1).min(last),
+        KeyCode::PageUp => selected.saturating_sub(page),
+        KeyCode::PageDown => (*selected + page).min(last),
+        KeyCode::Home | KeyCode::Char('g') => 0,
+        KeyCode::End | KeyCode::Char('G') => last,
+        _ => return false,
+    };
+    true
 }
 
 /// The longest help text that leaves room in the footer for what's selected,
@@ -268,6 +290,8 @@ impl App {
             episode_screen: None,
             episodes: HashMap::new(),
             pending_fetches: Vec::new(),
+            new_releases: NewReleases::default(),
+            archive: Archive::default(),
             up_next: UpNextState::Loading,
             up_next_screen: None,
             up_next_changes: Vec::new(),
@@ -337,9 +361,13 @@ impl App {
         let (episodes_tx, mut episodes_rx) = mpsc::unbounded_channel();
         let (player_tx, mut player_rx) = mpsc::unbounded_channel();
         let (sync_tx, mut sync_rx) = mpsc::unbounded_channel();
+        let (releases_tx, mut releases_rx) = mpsc::unbounded_channel();
         let (up_next_req_tx, up_next_req_rx) = mpsc::unbounded_channel();
         let (up_next_tx, mut up_next_rx) = mpsc::unbounded_channel();
         tokio::spawn(up_next_worker(client.clone(), up_next_req_rx, up_next_tx));
+        let (archive_req_tx, archive_req_rx) = mpsc::unbounded_channel();
+        let (archive_tx, mut archive_rx) = mpsc::unbounded_channel();
+        let archiver = tokio::spawn(archive_worker(client.clone(), archive_req_rx, archive_tx));
         // Started on first play, so a missing player (e.g. mpv not
         // installed) only matters if you play.
         let mut player: Option<Box<dyn AudioBackend>> = None;
@@ -398,6 +426,19 @@ impl App {
                 });
             }
 
+            for update in std::mem::take(&mut self.archive.unsent) {
+                self.archive.unconfirmed.push(update.clone());
+                let _ = archive_req_tx.send(update);
+            }
+
+            if std::mem::take(&mut self.new_releases.requested) {
+                let client = client.clone();
+                let tx = releases_tx.clone();
+                tokio::spawn(async move {
+                    let _ = tx.send(client.new_releases().await.map_err(|e| e.to_string()));
+                });
+            }
+
             if self.up_next_refresh || !self.up_next_changes.is_empty() {
                 self.up_next_refresh = false;
                 self.up_next_last_request += 1;
@@ -414,6 +455,8 @@ impl App {
                     None => self.running = false,
                 },
                 Some(loaded) = episodes_rx.recv() => self.apply_episodes(loaded),
+                Some(result) = archive_rx.recv() => self.apply_archive_result(result),
+                Some(result) = releases_rx.recv() => self.apply_new_releases(result),
                 Some(result) = sync_rx.recv() => self.apply_sync_result(result),
                 Some(synced) = up_next_rx.recv() => self.apply_up_next_synced(synced),
                 Some(event) = player_rx.recv() => {
@@ -432,7 +475,7 @@ impl App {
             }
         }
 
-        // Save where playback stopped and any unsent Up Next edits, without
+        // Save where playback stopped and any unsent edits, without
         // hanging on a slow network.
         self.save_progress();
         let updates = std::mem::take(&mut self.progress_updates);
@@ -443,14 +486,24 @@ impl App {
                 let _ = client.update_up_next(change).await;
             }
         };
-        let _ =
-            tokio::time::timeout(QUIT_SYNC_TIMEOUT, futures::future::join(saves, up_next)).await;
+        // Sending a change again does no harm, so include those on their way.
+        archiver.abort();
+        let archives = async {
+            for update in self.archive.unconfirmed.iter().chain(&self.archive.unsent) {
+                let _ = send_archive(&client, update).await;
+            }
+        };
+        let all = futures::future::join3(saves, up_next, archives);
+        let _ = tokio::time::timeout(QUIT_SYNC_TIMEOUT, all).await;
         Ok(())
     }
 
     fn apply_episodes(&mut self, loaded: EpisodesLoaded) {
         let state = match loaded.result {
-            Ok(episodes) => EpisodeLoad::Loaded(episodes),
+            Ok(mut episodes) => {
+                self.archive.update_fetched(episodes.iter_mut());
+                EpisodeLoad::Loaded(episodes)
+            }
             Err(message) => EpisodeLoad::Failed(message),
         };
         self.episodes.insert(loaded.podcast_uuid.clone(), state);
@@ -536,7 +589,7 @@ impl App {
         if self.up_next_screen.take().is_some() {
             return;
         }
-        if self.episode_screen.take().is_some() {
+        if self.new_releases.screen.take().is_some() || self.episode_screen.take().is_some() {
             return;
         }
         if let Some((_, root_cursor)) = self.open_folder.take() {
@@ -555,7 +608,9 @@ impl App {
 
     fn handle_key(&mut self, key: KeyEvent) {
         // On the cover grid the plain arrows move the selection.
-        let on_grid = self.up_next_screen.is_none() && self.episode_screen.is_none();
+        let on_grid = self.up_next_screen.is_none()
+            && self.new_releases.screen.is_none()
+            && self.episode_screen.is_none();
         let skips = !on_grid || key.modifiers.contains(KeyModifiers::SHIFT);
         match key.code {
             KeyCode::Left if skips => self.skip(playback::SKIP_BACK_SECS),
@@ -567,7 +622,9 @@ impl App {
             KeyCode::Esc | KeyCode::Backspace => self.leave(),
             KeyCode::Char(' ') => self.toggle_pause(),
             KeyCode::Char('u') => self.toggle_up_next_screen(),
+            KeyCode::Char('N') => self.toggle_new_releases_screen(),
             _ if self.up_next_screen.is_some() => self.handle_up_next_key(key),
+            _ if self.new_releases.screen.is_some() => self.handle_new_releases_key(key),
             _ if self.episode_screen.is_some() => self.handle_episode_key(key),
             _ => self.handle_grid_key(key),
         }
@@ -612,6 +669,9 @@ impl App {
         if self.up_next_screen.is_some() {
             self.render_up_next(f, body);
             self.render_up_next_footer(f, footer);
+        } else if self.new_releases.screen.is_some() {
+            self.render_new_releases(f, body);
+            self.render_new_releases_footer(f, footer);
         } else if self.episode_screen.is_some() {
             self.render_episodes(f, body);
             self.render_episodes_footer(f, footer);
@@ -625,6 +685,7 @@ impl App {
         let mut spans = vec![" Pocket Casts ".bold().reversed()];
         if let Some((idx, _)) = self.open_folder
             && self.up_next_screen.is_none()
+            && self.new_releases.screen.is_none()
         {
             let name = &self.folders[idx].folder.name;
             spans.push(format!(" › {name} ").fg(FOLDER_COLOR).bold());
@@ -632,6 +693,9 @@ impl App {
         match (&self.episode_screen, self.open_folder) {
             _ if self.up_next_screen.is_some() => {
                 spans.push(" › Up Next ".bold());
+            }
+            _ if self.new_releases.screen.is_some() => {
+                spans.push(" › New Releases ".bold());
             }
             (Some(screen), _) => {
                 let title = &self.podcasts[screen.podcast].podcast.title;
@@ -767,19 +831,23 @@ impl App {
     }
 
     fn render_footer(&self, f: &mut Frame, area: Rect) {
-        let help = match (self.open_folder.is_some(), self.now_playing.is_some()) {
-            (true, true) => {
-                " ←↓↑→/hjkl move · Enter open · Space pause · Shift+←→ skip · u up next · Esc back · q quit "
-            }
-            (true, false) => " ←↓↑→/hjkl move · Enter open · u up next · Esc back · q quit ",
-            (false, true) => {
-                " ←↓↑→/hjkl move · Enter open · Space pause · Shift+←→ skip · u up next · q quit "
-            }
-            (false, false) => " ←↓↑→/hjkl move · Enter open · u up next · q quit ",
+        let (pause, skip) = match self.now_playing {
+            Some(_) => (" · Space pause", " · Shift+←→ skip"),
+            None => ("", ""),
         };
-        let help_w = help.chars().count() as u16;
-        // On narrow terminals the selected item matters more than the help.
-        let help_w = if area.width >= help_w + 40 { help_w } else { 0 };
+        let back = match self.open_folder {
+            Some(_) => " · Esc back",
+            None => "",
+        };
+        let full = format!(
+            " ←↓↑→/hjkl move · Enter open{pause}{skip} · N new releases · u up next{back} · q quit "
+        );
+        let medium = format!(" Enter open{pause} · N new releases · u up next{back} · q quit ");
+        let short = format!(" Enter open · N new releases · u up next{back} · q quit ");
+        let (help, help_w) = fitting_help(
+            area,
+            &[&full, &medium, &short, " N new releases · u up next "],
+        );
         let [info_area, help_area] =
             Layout::horizontal([Constraint::Fill(1), Constraint::Length(help_w)]).areas(area);
 
@@ -829,6 +897,7 @@ fn truncate(s: &str, max: usize) -> String {
 mod tests {
     use super::*;
     use crossterm::event::KeyEvent;
+    use pcast_tui::pocketcasts::NewRelease;
     use pcast_tui::pocketcasts::{PlayingStatus, UpNextEpisode, UpNextList};
     use ratatui::{Terminal, backend::TestBackend};
     use ratatui_image::{Resize, picker::Picker};
@@ -2013,5 +2082,229 @@ mod tests {
         assert_eq!(app.playing_uuid(), Some("a"));
         assert_eq!(play_state(&app), Some(playback::PlayState::Ready));
         assert!(requests(&mut app).is_empty());
+    }
+
+    /// Two new releases, "r1" of podcast 1 and then "r2" of podcast 2.
+    fn releases() -> Vec<NewRelease> {
+        [(1, "2026-12-18T00:00:00Z"), (2, "2026-12-17T00:00:00Z")]
+            .map(|(i, published)| NewRelease {
+                podcast_uuid: format!("uuid-{i}"),
+                podcast_title: format!("Podcast {i}"),
+                episode: episode(&format!("r{i}"), published, false, PlayingStatus::NotPlayed),
+            })
+            .into()
+    }
+
+    #[test]
+    fn new_releases_play_and_queue() {
+        let mut app = library();
+        server_queue(&mut app, vec![queued("now", "uuid-0")]);
+        press(&mut app, KeyCode::Char('N'));
+        assert!(std::mem::take(&mut app.new_releases.requested));
+        let screen = format!("{}", draw(&mut app, 140, 24).backend());
+        assert!(screen.contains("Loading new releases"));
+        let mut list = releases();
+        let mut archived = list[0].clone();
+        archived.episode.uuid = "archived".into();
+        archived.episode.archived = true;
+        list.insert(0, archived);
+        app.apply_new_releases(Ok(list));
+        assert_eq!(app.new_releases_list().len(), 2);
+
+        press(&mut app, KeyCode::Down);
+        press(&mut app, KeyCode::Char('n'));
+        press(&mut app, KeyCode::Up);
+        press(&mut app, KeyCode::Char('e'));
+        assert_eq!(queue_uuids(&app), ["now", "r2", "r1"]);
+        assert_eq!(app.up_next_list()[1].podcast.as_deref(), Some("uuid-2"));
+        for width in [80, 140] {
+            let screen = format!("{}", draw(&mut app, width, 24).backend());
+            assert!(screen.contains("› New Releases"), "{screen}");
+            assert!(screen.contains("Podcast 2") && screen.contains("Episode r2"));
+            assert!(screen.contains("n next · e last · x unqueue"), "{screen}");
+        }
+        press(&mut app, KeyCode::Char('x'));
+        assert_eq!(queue_uuids(&app), ["now", "r2"]);
+
+        // Progress shows in the list, and is saved for the right podcast.
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(app.playing_uuid(), Some("r1"));
+        assert_eq!(app.now_playing.as_ref().unwrap().podcast_title, "Podcast 1");
+        app.apply_player_event(PlayerEvent::FileLoaded);
+        app.apply_player_event(PlayerEvent::Position(40));
+        assert_eq!(app.progress_updates[0].podcast_uuid, "uuid-1");
+        let first = &app.new_releases_list()[0].episode;
+        assert_eq!(first.status, PlayingStatus::InProgress);
+        assert_eq!(first.played_up_to, 40);
+    }
+
+    #[test]
+    fn new_releases_refresh_in_place() {
+        let mut app = library();
+        press(&mut app, KeyCode::Char('N'));
+        assert!(std::mem::take(&mut app.new_releases.requested));
+        // Only one request at a time.
+        press(&mut app, KeyCode::Char('r'));
+        assert!(!app.new_releases.requested);
+        app.apply_new_releases(Err("offline".into()));
+        let screen = format!("{}", draw(&mut app, 120, 24).backend());
+        assert!(screen.contains("offline") && screen.contains("Press r to retry"));
+
+        press(&mut app, KeyCode::Char('r'));
+        assert!(std::mem::take(&mut app.new_releases.requested));
+        app.apply_new_releases(Ok(releases()));
+        press(&mut app, KeyCode::End);
+
+        // The selected episode stays selected when others arrive above it.
+        press(&mut app, KeyCode::Char('r'));
+        let mut list = releases();
+        let mut newer = list[0].clone();
+        newer.episode.uuid = "r0".into();
+        list.insert(0, newer);
+        app.apply_new_releases(Ok(list));
+        assert_eq!(app.new_releases.screen.as_ref().unwrap().selected, 2);
+
+        // A failure keeps the list.
+        press(&mut app, KeyCode::Char('r'));
+        app.apply_new_releases(Err("offline".into()));
+        assert_eq!(app.new_releases_list().len(), 3);
+        let screen = format!("{}", draw(&mut app, 120, 24).backend());
+        assert!(screen.contains("not refreshed: offline"));
+        app.apply_new_releases(Ok(vec![]));
+        for key in [KeyCode::End, KeyCode::Enter, KeyCode::Char('n')] {
+            press(&mut app, key);
+        }
+        let screen = format!("{}", draw(&mut app, 120, 24).backend());
+        assert!(screen.contains("No new releases"));
+    }
+
+    #[test]
+    fn new_releases_open_over_other_screens() {
+        let mut app = library();
+        let screen = format!("{}", draw(&mut app, 80, 24).backend());
+        assert!(screen.contains("N new releases"), "{screen}");
+        press(&mut app, KeyCode::Enter);
+        press(&mut app, KeyCode::Char('N'));
+        press(&mut app, KeyCode::Char('u'));
+        // From Up Next, N goes to New Releases rather than closing it.
+        press(&mut app, KeyCode::Char('N'));
+        assert!(app.up_next_screen.is_none() && app.new_releases.screen.is_some());
+        press(&mut app, KeyCode::Esc);
+        assert!(app.new_releases.screen.is_none() && app.episode_screen.is_some());
+        press(&mut app, KeyCode::Char('N'));
+        press(&mut app, KeyCode::Char('N'));
+        assert!(app.new_releases.screen.is_none() && app.episode_screen.is_some());
+    }
+
+    /// As the run loop does: hand over the changes waiting to be sent.
+    fn send_archives(app: &mut App) -> Vec<(String, String, bool)> {
+        let updates = std::mem::take(&mut app.archive.unsent);
+        app.archive.unconfirmed.extend(updates.iter().cloned());
+        updates
+            .into_iter()
+            .map(|u| (u.podcast_uuid, u.episode_uuid, u.archived))
+            .collect()
+    }
+
+    #[test]
+    fn archives_from_the_episode_list() {
+        let mut app = episodes_and_queue();
+        press(&mut app, KeyCode::Char('e')); // e1
+        assert_eq!(visible_uuids(&app), ["e1", "e3"]);
+        press(&mut app, KeyCode::Char('a'));
+        assert_eq!(visible_uuids(&app), ["e3"]);
+        assert_eq!(app.selected_episode().unwrap().uuid, "e3");
+        assert_eq!(queue_uuids(&app), ["now", "a"]);
+        press(&mut app, KeyCode::Char('a'));
+        press(&mut app, KeyCode::Char('a')); // none left
+        assert!(visible_uuids(&app).is_empty());
+
+        // With archived episodes on screen, it unarchives.
+        press(&mut app, KeyCode::Char('A'));
+        let screen = format!("{}", draw(&mut app, 80, 24).backend());
+        assert!(screen.contains("a unarchive"), "{screen}");
+        press(&mut app, KeyCode::Char('a'));
+        let screen = format!("{}", draw(&mut app, 80, 24).backend());
+        assert!(screen.contains("· a archive"), "{screen}");
+        let change = |uuid: &str, archived| ("uuid-0".into(), uuid.into(), archived);
+        assert_eq!(
+            send_archives(&mut app),
+            [change("e1", true), change("e3", true), change("e1", false)]
+        );
+    }
+
+    #[test]
+    fn archives_from_new_releases() {
+        let mut app = library();
+        press(&mut app, KeyCode::Char('N'));
+        app.apply_new_releases(Ok(releases()));
+        press(&mut app, KeyCode::Char('r'));
+        press(&mut app, KeyCode::Char('a'));
+        assert_eq!(app.selected_release().unwrap().episode.uuid, "r2");
+        assert_eq!(
+            send_archives(&mut app),
+            [("uuid-1".into(), "r1".into(), true)]
+        );
+        app.apply_archive_result(Ok(()));
+        // The refresh from before still has it.
+        app.apply_new_releases(Ok(releases()));
+        assert_eq!(app.new_releases_list().len(), 1);
+        for _ in 0..2 {
+            press(&mut app, KeyCode::Char('a'));
+        }
+        let screen = format!("{}", draw(&mut app, 80, 24).backend());
+        assert!(screen.contains("No new releases"), "{screen}");
+    }
+
+    #[test]
+    fn archives_from_up_next() {
+        let mut app = library();
+        app.apply_episodes(loaded(0));
+        let mut upload = queued("upload", "");
+        upload.podcast = None;
+        server_queue(
+            &mut app,
+            vec![queued("e1", "uuid-0"), queued("e3", "uuid-0"), upload],
+        );
+        press(&mut app, KeyCode::Char('u'));
+        press(&mut app, KeyCode::Char('a'));
+        assert_eq!(queue_uuids(&app), ["e3", "upload"]);
+        assert_eq!(app.playing_uuid(), Some("e3"), "goes on to the next");
+        press(&mut app, KeyCode::End);
+        press(&mut app, KeyCode::Char('a'));
+        assert_eq!(queue_uuids(&app), ["e3", "upload"]);
+        assert_eq!(
+            send_archives(&mut app),
+            [("uuid-0".into(), "e1".into(), true)]
+        );
+        let Some(EpisodeLoad::Loaded(episodes)) = app.episodes_for(0) else {
+            panic!("not loaded");
+        };
+        assert!(episodes[0].archived);
+    }
+
+    #[test]
+    fn a_failed_archive_is_taken_back() {
+        let mut app = library();
+        press(&mut app, KeyCode::Char('N'));
+        app.apply_new_releases(Ok(releases()));
+        press(&mut app, KeyCode::Char('a'));
+        send_archives(&mut app);
+        app.apply_archive_result(Err("offline".into()));
+        assert_eq!(app.new_releases_list().len(), 2);
+        // The selection stays on the episode it had moved to.
+        assert_eq!(app.selected_release().unwrap().episode.uuid, "r2");
+        let screen = format!("{}", draw(&mut app, 120, 24).backend());
+        assert!(screen.contains("Archiving failed: offline"), "{screen}");
+
+        // Not if it was changed again since.
+        app.set_archived("uuid-2", "r2", true);
+        app.set_archived("uuid-2", "r2", false);
+        send_archives(&mut app);
+        app.apply_archive_result(Err("offline".into()));
+        assert_eq!(app.new_releases_list().len(), 2);
+        app.apply_archive_result(Ok(()));
+        assert!(app.archive.error.is_none() && app.archive.unconfirmed.is_empty());
+        assert_eq!(app.new_releases_list().len(), 2);
     }
 }

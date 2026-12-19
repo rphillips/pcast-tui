@@ -234,8 +234,6 @@ impl App {
             return;
         };
         let last = len.saturating_sub(1);
-        let page = screen.page.max(1);
-        let sel = &mut screen.selected;
         let shift = key.modifiers.contains(KeyModifiers::SHIFT);
 
         match key.code {
@@ -243,22 +241,28 @@ impl App {
             KeyCode::Down if shift => self.up_next_move(1),
             KeyCode::Char('K') => self.up_next_move(-1),
             KeyCode::Char('J') => self.up_next_move(1),
-            KeyCode::Up | KeyCode::Char('k') => *sel = sel.saturating_sub(1),
-            KeyCode::Down | KeyCode::Char('j') => *sel = (*sel + 1).min(last),
-            KeyCode::PageUp => *sel = sel.saturating_sub(page),
-            KeyCode::PageDown => *sel = (*sel + page).min(last),
-            KeyCode::Home | KeyCode::Char('g') => *sel = 0,
-            KeyCode::End | KeyCode::Char('G') => *sel = last,
             KeyCode::Enter => self.up_next_play_selected(),
             KeyCode::Char('x') => {
-                let selected = *sel;
+                let selected = screen.selected;
                 if let Some(episode) = self.up_next_list().get(selected) {
                     let uuid = episode.uuid.clone();
                     self.up_next_drop(&uuid);
                 }
             }
+            KeyCode::Char('a') => {
+                let selected = screen.selected;
+                // Uploaded files have no podcast, and can't be archived.
+                if let Some(episode) = self.up_next_list().get(selected)
+                    && let Some(podcast) = episode.podcast.clone()
+                {
+                    let uuid = episode.uuid.clone();
+                    self.set_archived(&podcast, &uuid, true);
+                }
+            }
             KeyCode::Char('r') => self.up_next_refresh = true,
-            _ => {}
+            code => {
+                super::move_in_list(code, &mut screen.selected, screen.page, last);
+            }
         }
     }
 
@@ -378,9 +382,9 @@ impl App {
         let (help, help_w) = super::fitting_help(
             area,
             &[
-                " Shift+↑↓/K J reorder · Enter play · x remove · Space pause · ←→ skip · r refresh · u/Esc back · q quit ",
-                " Shift+↑↓ reorder · Enter play · x remove · Space pause · u/Esc back ",
-                " Enter play · x remove · u/Esc back ",
+                " Shift+↑↓/K J reorder · Enter play · x remove · a archive · Space pause · ←→ skip · r refresh · u/Esc back ",
+                " Shift+↑↓ reorder · Enter play · x remove · a archive · Space pause · u/Esc back ",
+                " Enter play · x remove · a archive · u/Esc back ",
             ],
         );
         let [info_area, help_area] =
@@ -390,7 +394,10 @@ impl App {
             .up_next_screen
             .as_ref()
             .and_then(|s| self.up_next_list().get(s.selected));
-        if let Some(ep) = selected {
+        if let Some(err) = &self.archive.error {
+            let warning = format!(" ⚠ Archiving failed: {err}");
+            f.render_widget(Line::from(warning.red()), info_area);
+        } else if let Some(ep) = selected {
             let title = ep.title.as_deref().unwrap_or("Untitled episode");
             f.render_widget(Line::from(vec![Span::raw(" "), title.bold()]), info_area);
         }

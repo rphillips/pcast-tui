@@ -70,6 +70,76 @@ pub(crate) struct EpisodeSync {
     pub starred: Option<bool>,
 }
 
+// ---- New releases (POST /user/new_releases, with an empty object) ----
+
+#[derive(Deserialize)]
+pub(crate) struct NewReleasesResponse {
+    #[serde(default)]
+    episodes: Vec<ReleasedEpisode>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ReleasedEpisode {
+    uuid: String,
+    title: Option<String>,
+    url: Option<String>,
+    file_type: Option<String>,
+    published: Option<String>,
+    episode_type: Option<String>,
+    /// Seconds.
+    duration: Option<f64>,
+    /// Seconds.
+    played_up_to: Option<f64>,
+    playing_status: Option<i32>,
+    is_deleted: Option<bool>,
+    starred: Option<bool>,
+    #[serde(default)]
+    podcast_uuid: String,
+    podcast_title: Option<String>,
+}
+
+/// A recent episode of a subscribed podcast.
+#[derive(Debug, Clone)]
+pub struct NewRelease {
+    pub podcast_uuid: String,
+    pub podcast_title: String,
+    pub episode: Episode,
+}
+
+impl NewReleasesResponse {
+    /// The episodes, newest first.
+    pub(crate) fn into_releases(self) -> Vec<NewRelease> {
+        let mut releases: Vec<NewRelease> = self
+            .episodes
+            .into_iter()
+            .map(|e| {
+                let played_up_to = e.played_up_to.unwrap_or(0.0) as u64;
+                NewRelease {
+                    podcast_uuid: e.podcast_uuid,
+                    podcast_title: e.podcast_title.unwrap_or_default(),
+                    episode: Episode {
+                        uuid: e.uuid,
+                        title: e.title.unwrap_or_default(),
+                        published: e.published,
+                        duration: e.duration.map(|d| d as u64).filter(|&d| d > 0),
+                        url: e.url,
+                        file_type: e.file_type,
+                        file_size: None,
+                        episode_type: e.episode_type,
+                        archived: e.is_deleted.unwrap_or(false),
+                        starred: e.starred.unwrap_or(false),
+                        status: PlayingStatus::from_sync(e.playing_status, played_up_to),
+                        played_up_to,
+                    },
+                }
+            })
+            .collect();
+        releases.sort_by(|a, b| b.episode.published.cmp(&a.episode.published));
+        releases
+    }
+}
+
 /// Body of POST /sync/update_episode.
 #[derive(Serialize)]
 pub(crate) struct EpisodeProgressRequest<'a> {
@@ -80,6 +150,20 @@ pub(crate) struct EpisodeProgressRequest<'a> {
     /// Seconds.
     pub duration: u64,
     pub status: i32,
+}
+
+/// Body of POST /sync/update_episodes_archive.
+#[derive(Serialize)]
+pub(crate) struct ArchiveRequest<'a> {
+    pub episodes: [EpisodeRef<'a>; 1],
+    /// False to unarchive.
+    pub archive: bool,
+}
+
+#[derive(Serialize)]
+pub(crate) struct EpisodeRef<'a> {
+    pub uuid: &'a str,
+    pub podcast: &'a str,
 }
 
 // ---- Merged view ----
@@ -221,6 +305,46 @@ mod tests {
         assert!(eps[2].archived);
         assert_eq!(eps[2].status, PlayingStatus::Played);
         assert_eq!(eps[2].remaining(), None);
+    }
+
+    #[test]
+    fn archive_request_matches_server_format() {
+        let request = ArchiveRequest {
+            episodes: [EpisodeRef {
+                uuid: "ep",
+                podcast: "pod",
+            }],
+            archive: true,
+        };
+        assert_eq!(
+            serde_json::to_value(request).unwrap(),
+            serde_json::json!({"episodes": [{"uuid": "ep", "podcast": "pod"}], "archive": true})
+        );
+    }
+
+    #[test]
+    fn parses_new_releases() {
+        let response: NewReleasesResponse = serde_json::from_value(serde_json::json!({
+            "total": 2,
+            "episodes": [
+                {"uuid": "old", "title": null, "podcastUuid": "p", "published": "2026-12-01T00:00:00Z"},
+                {
+                    "uuid": "new", "url": "https://x/new.mp3", "published": "2026-12-11T04:30:00Z",
+                    "duration": 11011, "fileType": "audio/mp3", "title": "New", "size": "0",
+                    "playingStatus": 2, "playedUpTo": 60, "starred": true, "podcastUuid": "p",
+                    "podcastTitle": "Pod", "episodeType": "full", "episodeSeason": 0,
+                    "episodeNumber": 0, "isDeleted": false, "author": "A", "bookmarks": []
+                }
+            ]
+        }))
+        .unwrap();
+        let releases = response.into_releases();
+        let uuids: Vec<&str> = releases.iter().map(|r| r.episode.uuid.as_str()).collect();
+        assert_eq!(uuids, ["new", "old"]);
+        assert_eq!(releases[0].podcast_title, "Pod");
+        assert_eq!(releases[0].episode.remaining(), Some(10951));
+        assert!(releases[0].episode.starred && !releases[0].episode.archived);
+        assert_eq!(releases[1].episode.status, PlayingStatus::NotPlayed);
     }
 
     #[test]

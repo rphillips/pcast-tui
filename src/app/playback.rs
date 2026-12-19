@@ -123,9 +123,14 @@ impl App {
             .unwrap_or_default()
     }
 
-    /// Play an episode from a podcast's episode list: it goes to the top of
+    /// Play an episode from a list of them: it goes to the top of
     /// Up Next and starts. If it's already the current episode, resume it.
-    pub(super) fn play_episode(&mut self, podcast: usize, episode: &Episode) {
+    pub(super) fn play_episode(
+        &mut self,
+        podcast_uuid: &str,
+        podcast_title: &str,
+        episode: &Episode,
+    ) {
         if let Some(np) = &self.now_playing
             && np.episode_uuid == episode.uuid
             && np.state.is_current()
@@ -139,13 +144,12 @@ impl App {
         // Save how far we got in whatever was playing before.
         self.save_progress();
 
-        let podcast_uuid = self.podcasts[podcast].podcast.uuid.clone();
-        self.up_next_play_now(up_next_episode(&podcast_uuid, episode));
+        self.up_next_play_now(up_next_episode(podcast_uuid, episode));
 
         let position = resume_point(episode);
         self.now_playing = Some(NowPlaying {
-            podcast_title: self.podcasts[podcast].podcast.title.clone(),
-            podcast_uuid,
+            podcast_title: podcast_title.to_string(),
+            podcast_uuid: podcast_uuid.to_string(),
             episode_uuid: episode.uuid.clone(),
             title: episode.title.clone(),
             url: episode.url.clone(),
@@ -386,8 +390,15 @@ impl App {
         np.last_synced = np.position;
         np.finish_saved = status == PlayingStatus::Played;
 
-        if let Some(EpisodeLoad::Loaded(episodes)) = self.episodes.get_mut(&np.podcast_uuid)
-            && let Some(ep) = episodes.iter_mut().find(|e| e.uuid == np.episode_uuid)
+        let listed = match self.episodes.get_mut(&np.podcast_uuid) {
+            Some(EpisodeLoad::Loaded(episodes)) => episodes.as_mut_slice(),
+            _ => &mut [],
+        };
+        let released = self.new_releases.list.iter_mut().flatten();
+        for ep in listed
+            .iter_mut()
+            .chain(released.map(|release| &mut release.episode))
+            .filter(|ep| ep.uuid == np.episode_uuid)
         {
             ep.status = status;
             ep.played_up_to = if status == PlayingStatus::Played {

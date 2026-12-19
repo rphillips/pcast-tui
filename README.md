@@ -128,16 +128,18 @@ get a rougher version drawn with block characters.
 | `PgUp` `PgDn` `Home` `End` `g` `G` | Move by page, or to the first or last item |
 | `Enter` | Open a folder or podcast, or play an episode |
 | `Space` | Play or pause |
-| `←` `→` | Skip back 10 seconds, or ahead 30 (in the episode list and Up Next) |
+| `←` `→` | Skip back 10 seconds, or ahead 30 (except on the cover grid) |
 | `Shift`+`←` `→` | The same, from any screen |
 | `Esc` or `Backspace` | Go back |
+| `N` | Show or hide New Releases: recent episodes of all your podcasts |
 | `u` | Show or hide Up Next |
 | `n` | Add the episode to Up Next, to play next |
 | `e` | Add the episode to the end of Up Next |
 | `x` | Remove the episode from Up Next |
 | `Shift`+`↑` `↓`, or `K` `J` | Reorder Up Next |
+| `a` | Archive the episode, which also removes it from Up Next. In a podcast's episode list, unarchives an archived one |
 | `A` | Show or hide archived episodes |
-| `r` | Refresh the episode list or Up Next |
+| `r` | Refresh the episode list, New Releases or Up Next |
 | `q` or `Ctrl`+`C` | Quit |
 
 ## Development
