@@ -51,11 +51,11 @@ impl App {
         }
         match key.code {
             KeyCode::Char('A') => self.toggle_archived(),
-            KeyCode::Enter => {
-                let podcast = screen.podcast;
-                if let Some(episode) = self.selected_episode().cloned() {
-                    let Podcast { uuid, title, .. } = self.podcasts[podcast].podcast.clone();
-                    self.play_episode(&uuid, &title, &episode);
+            KeyCode::Enter | KeyCode::Char('i') => {
+                let Podcast { uuid, title, .. } = &self.podcasts[screen.podcast].podcast;
+                let title = title.clone();
+                if let Some(episode) = self.selected_episode() {
+                    self.open_info(up_next_episode(uuid, episode), title);
                 }
             }
             KeyCode::Char(key @ ('n' | 'e')) => {
@@ -272,13 +272,13 @@ impl App {
             _ => "archive",
         };
         let full = format!(
-            " ↑↓ move · Enter play · n next · e last · x unqueue · a {archive} · Space pause · ←→ skip · [ ] speed · A {archived} archived · r refresh · u up next · Esc back · q quit "
+            " ↑↓ move · Enter info · n next · e last · x unqueue · a {archive} · Space pause · ←→ skip · [ ] speed · A {archived} archived · r refresh · u up next · Esc back · q quit "
         );
         let short = format!(
-            " Enter play · n next · e last · x unqueue · a {archive} · A {archived} archived · u up next · Esc back "
+            " Enter info · n next · e last · x unqueue · a {archive} · A {archived} archived · u up next · Esc back "
         );
         let medium = format!(
-            " Enter play · n next · e last · x unqueue · a {archive} · [ ] speed · A {archived} archived · u up next · Esc back "
+            " Enter info · n next · e last · x unqueue · a {archive} · [ ] speed · A {archived} archived · u up next · Esc back "
         );
         let shorter = format!(" n next · e last · x unqueue · a {archive} ");
         let (help, help_w) = super::fitting_help(area, &[&full, &medium, &short, &shorter]);
@@ -334,7 +334,7 @@ pub(super) fn episode_info(ep: &Episode) -> Vec<Span<'_>> {
     spans
 }
 
-fn status_icon(status: PlayingStatus) -> Span<'static> {
+pub(super) fn status_icon(status: PlayingStatus) -> Span<'static> {
     match status {
         PlayingStatus::NotPlayed => "●".cyan(),
         PlayingStatus::InProgress => "◐".yellow(),
@@ -400,7 +400,7 @@ pub(super) fn episode_row<'a>(
 }
 
 /// "1h 03m", "52m" or "45s".
-fn fmt_duration(secs: u64) -> String {
+pub(super) fn fmt_duration(secs: u64) -> String {
     let (h, m) = (secs / 3600, (secs % 3600) / 60);
     match (h, m) {
         (0, 0) => format!("{secs}s"),

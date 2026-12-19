@@ -11,6 +11,7 @@ use super::auth::{Auth, Reauth};
 use super::episodes::{
     self, ArchiveRequest, CatalogResponse, Episode, EpisodeProgressRequest, EpisodeRef,
     EpisodeSyncRequest, EpisodeSyncResponse, NewRelease, NewReleasesResponse, PlayingStatus,
+    ShowNotesResponse,
 };
 use super::error::{Error, Result};
 use super::models::{ApiErrorBody, LoginResponse, PodcastList, PodcastListRequest};
@@ -132,6 +133,17 @@ impl Client {
             .post("/user/new_releases", &serde_json::json!({}))
             .await?;
         Ok(response.into_releases())
+    }
+
+    /// An episode's show notes, as HTML; empty if it has none.
+    pub async fn show_notes(&self, episode_uuid: &str) -> Result<String> {
+        let url = format!("{CATALOG_BASE_URL}/episode/show_notes/{episode_uuid}");
+        let resp = self.http.get(url).send().await?;
+        if resp.status() == StatusCode::NOT_FOUND {
+            return Ok(String::new());
+        }
+        let notes: ShowNotesResponse = check(resp).await?.json().await?;
+        Ok(notes.show_notes.unwrap_or_default())
     }
 
     /// Save an episode's playback position (seconds) and played status to

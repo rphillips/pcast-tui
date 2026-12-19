@@ -161,14 +161,8 @@ impl App {
         }
     }
 
-    /// Play the selected Up Next episode.
-    fn up_next_play_selected(&mut self) {
-        let Some(screen) = &self.up_next_screen else {
-            return;
-        };
-        let Some(episode) = self.up_next_list().get(screen.selected).cloned() else {
-            return;
-        };
+    /// Play an Up Next episode.
+    pub(super) fn up_next_play(&mut self, episode: UpNextEpisode) {
         if self.playing_uuid() == Some(episode.uuid.as_str()) {
             // Already current: start it, or resume if paused.
             let start_or_resume = self
@@ -241,7 +235,14 @@ impl App {
             KeyCode::Down if shift => self.up_next_move(1),
             KeyCode::Char('K') => self.up_next_move(-1),
             KeyCode::Char('J') => self.up_next_move(1),
-            KeyCode::Enter => self.up_next_play_selected(),
+            KeyCode::Enter | KeyCode::Char('i') => {
+                let selected = screen.selected;
+                if let Some(episode) = self.up_next_list().get(selected).cloned() {
+                    let podcast = episode.podcast.as_deref().unwrap_or_default();
+                    let title = self.podcast_title(podcast);
+                    self.open_info(episode, title);
+                }
+            }
             KeyCode::Char('x') => {
                 let selected = screen.selected;
                 if let Some(episode) = self.up_next_list().get(selected) {
@@ -382,11 +383,11 @@ impl App {
         let (help, help_w) = super::fitting_help(
             area,
             &[
-                " Shift+↑↓/K J reorder · Enter play · x remove · a archive · Space pause · ←→ skip · [ ] speed · r refresh · u/Esc back ",
-                " Shift+↑↓/K J reorder · Enter play · x remove · a archive · Space pause · ←→ skip · u/Esc back ",
-                " Shift+↑↓ reorder · Enter play · x remove · a archive · Space pause · u/Esc back ",
-                " Enter play · x remove · a archive · u/Esc back ",
-                " Enter play · x remove · a archive ",
+                " Shift+↑↓/K J reorder · Enter info · x remove · a archive · Space pause · ←→ skip · [ ] speed · r refresh · u/Esc back ",
+                " Shift+↑↓/K J reorder · Enter info · x remove · a archive · Space pause · ←→ skip · u/Esc back ",
+                " Shift+↑↓ reorder · Enter info · x remove · a archive · Space pause · u/Esc back ",
+                " Enter info · x remove · a archive · u/Esc back ",
+                " Enter info · x remove · a archive ",
             ],
         );
         let [info_area, help_area] =

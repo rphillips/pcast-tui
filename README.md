@@ -138,9 +138,10 @@ Press `?` in the app to see the keys for the current view.
 | Key | Action |
 |---|---|
 | `?` | Show or close the keyboard shortcuts |
-| Arrows or `h` `j` `k` `l` | Move |
+| Arrows or `h` `j` `k` `l` | Move, or scroll an episode's page |
 | `PgUp` `PgDn` `Home` `End` `g` `G` | Move by page, or to the first or last item |
-| `Enter` | Open a folder or podcast, or play an episode |
+| `Enter` | Open a folder, podcast or episode. On an episode's page, play it |
+| `i` | Open the episode's page, with its details and show notes, or close it |
 | `Space` | Play or pause |
 | `←` `→` | Skip back 10 seconds, or ahead 30 (except on the cover grid) |
 | `Shift`+`←` `→` | The same, from any screen |
@@ -153,9 +154,9 @@ Press `?` in the app to see the keys for the current view.
 | `e` | Add the episode to the end of Up Next |
 | `x` | Remove the episode from Up Next |
 | `Shift`+`↑` `↓`, or `K` `J` | Reorder Up Next |
-| `a` | Archive the episode, which also removes it from Up Next. In a podcast's episode list, unarchives an archived one |
+| `a` | Archive the episode, which also removes it from Up Next. In a podcast's episode list or on an episode's page, unarchives an archived one |
 | `A` | Show or hide archived episodes |
-| `r` | Refresh the episode list, New Releases or Up Next |
+| `r` | Refresh the episode list, New Releases or Up Next. On an episode's page, retry show notes that didn't load |
 | `q` or `Ctrl`+`C` | Quit |
 
 ## Development

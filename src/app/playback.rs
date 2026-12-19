@@ -117,7 +117,7 @@ pub(super) fn up_next_episode(podcast_uuid: &str, episode: &Episode) -> UpNextEp
 }
 
 impl App {
-    fn podcast_title(&self, podcast_uuid: &str) -> String {
+    pub(super) fn podcast_title(&self, podcast_uuid: &str) -> String {
         self.podcast_index
             .get(podcast_uuid)
             .map(|&i| self.podcasts[i].podcast.title.clone())

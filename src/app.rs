@@ -4,7 +4,9 @@
 mod archive;
 mod episodes;
 mod help;
+mod info;
 mod new_releases;
+mod notes;
 mod playback;
 mod up_next;
 
@@ -27,6 +29,7 @@ use crate::artwork::{FOLDER_COVERS, Job, Loaded, Target};
 use crate::player::{self, AudioBackend, BackendKind, PlayerEvent, Speed};
 use archive::{Archive, archive_worker, send_archive};
 use help::HelpScreen;
+use info::{InfoScreen, Notes, NotesLoaded};
 use new_releases::NewReleases;
 use pcast_tui::pocketcasts::{Client, Episode, Folder, Podcast, UpNextChange, UpNextProgress};
 use playback::{NowPlaying, PlayerRequest, ProgressUpdate};
@@ -114,6 +117,12 @@ pub struct App {
     archive: Archive,
     up_next: UpNextState,
     up_next_screen: Option<UpNextScreen>,
+    /// The episode page, shown over the list it was opened from.
+    info: Option<InfoScreen>,
+    /// Show notes by episode uuid.
+    notes: HashMap<String, Notes>,
+    /// Episodes (by uuid) whose show notes the run loop should fetch.
+    pending_notes: Vec<String>,
     /// The shortcuts of the view above, shown in its place.
     help: Option<HelpScreen>,
     /// Up Next edits for the run loop to send.
@@ -203,10 +212,12 @@ fn move_in_list(key: KeyCode, selected: &mut usize, page: usize, last: usize) ->
     true
 }
 
+/// Room kept in the footer for what's selected.
+const INFO_WIDTH: u16 = 28;
+
 /// The longest help text that leaves room in the footer for what's selected,
 /// and its width. All of them mention `?`, which shows the rest.
 fn fitting_help(area: Rect, texts: &[&str]) -> (String, u16) {
-    const INFO_WIDTH: u16 = 28;
     let width = |text: &str| text.chars().count() as u16;
     let help = texts
         .iter()
@@ -302,6 +313,9 @@ impl App {
             archive: Archive::default(),
             up_next: UpNextState::Loading,
             up_next_screen: None,
+            info: None,
+            notes: HashMap::new(),
+            pending_notes: Vec::new(),
             help: None,
             up_next_changes: Vec::new(),
             up_next_refresh: true,
@@ -377,6 +391,7 @@ impl App {
         let (episodes_tx, mut episodes_rx) = mpsc::unbounded_channel();
         let (player_tx, mut player_rx) = mpsc::unbounded_channel();
         let (sync_tx, mut sync_rx) = mpsc::unbounded_channel();
+        let (notes_tx, mut notes_rx) = mpsc::unbounded_channel();
         let (releases_tx, mut releases_rx) = mpsc::unbounded_channel();
         let (up_next_req_tx, up_next_req_rx) = mpsc::unbounded_channel();
         let (up_next_tx, mut up_next_rx) = mpsc::unbounded_channel();
@@ -450,6 +465,18 @@ impl App {
                 });
             }
 
+            for episode_uuid in std::mem::take(&mut self.pending_notes) {
+                let client = client.clone();
+                let tx = notes_tx.clone();
+                tokio::spawn(async move {
+                    let result = client.show_notes(&episode_uuid).await;
+                    let _ = tx.send(NotesLoaded {
+                        episode_uuid,
+                        result: result.map_err(|e| e.to_string()),
+                    });
+                });
+            }
+
             for update in std::mem::take(&mut self.archive.unsent) {
                 self.archive.unconfirmed.push(update.clone());
                 let _ = archive_req_tx.send(update);
@@ -479,6 +506,7 @@ impl App {
                     None => self.running = false,
                 },
                 Some(loaded) = episodes_rx.recv() => self.apply_episodes(loaded),
+                Some(loaded) = notes_rx.recv() => self.apply_notes(loaded),
                 Some(result) = archive_rx.recv() => self.apply_archive_result(result),
                 Some(result) = releases_rx.recv() => self.apply_new_releases(result),
                 Some(result) = sync_rx.recv() => self.apply_sync_result(result),
@@ -610,7 +638,7 @@ impl App {
     }
 
     fn leave(&mut self) {
-        if self.help.take().is_some() {
+        if self.help.take().is_some() || self.info.take().is_some() {
             return;
         }
         if self.up_next_screen.take().is_some() {
@@ -657,14 +685,15 @@ impl App {
             KeyCode::Char('\\') => self.set_speed(Speed::NORMAL),
             KeyCode::Char('?') => self.toggle_help(),
             KeyCode::Char('u') => {
-                self.help = None;
+                (self.help, self.info) = (None, None);
                 self.toggle_up_next_screen();
             }
             KeyCode::Char('N') => {
-                self.help = None;
+                (self.help, self.info) = (None, None);
                 self.toggle_new_releases_screen();
             }
             _ if self.help.is_some() => self.handle_help_key(key),
+            _ if self.info.is_some() => self.handle_info_key(key),
             _ if self.up_next_screen.is_some() => self.handle_up_next_key(key),
             _ if self.new_releases.screen.is_some() => self.handle_new_releases_key(key),
             _ if self.episode_screen.is_some() => self.handle_episode_key(key),
@@ -711,6 +740,9 @@ impl App {
         if self.help.is_some() {
             self.render_help(f, body);
             self.render_help_footer(f, footer);
+        } else if self.info.is_some() {
+            self.render_info(f, body);
+            self.render_info_footer(f, footer);
         } else if self.up_next_screen.is_some() {
             self.render_up_next(f, body);
             self.render_up_next_footer(f, footer);
@@ -1024,6 +1056,13 @@ mod tests {
         app.handle_key(KeyEvent::from(code));
     }
 
+    /// Play the selected episode, from its page.
+    fn play(app: &mut App) {
+        press(app, KeyCode::Enter);
+        press(app, KeyCode::Enter);
+        press(app, KeyCode::Esc);
+    }
+
     #[test]
     fn grid_layout_and_navigation() {
         let mut app = flat(10);
@@ -1316,7 +1355,7 @@ mod tests {
         app.apply_episodes(loaded(0));
 
         // e1 is unplayed: starts from the beginning.
-        press(&mut app, KeyCode::Enter);
+        play(&mut app);
         assert_eq!(
             requests(&mut app),
             [PlayerRequest::Play {
@@ -1361,7 +1400,7 @@ mod tests {
 
         // e3 is in progress at 1200s: resumes there.
         press(&mut app, KeyCode::Down);
-        press(&mut app, KeyCode::Enter);
+        play(&mut app);
         assert_eq!(
             requests(&mut app),
             [PlayerRequest::Play {
@@ -1378,15 +1417,15 @@ mod tests {
 
         // Enter on the same episode while paused resumes rather than restarts.
         app.apply_player_event(PlayerEvent::Paused(true));
-        press(&mut app, KeyCode::Enter);
+        play(&mut app);
         assert_eq!(requests(&mut app), [PlayerRequest::TogglePause]);
         app.apply_player_event(PlayerEvent::Paused(false));
-        press(&mut app, KeyCode::Enter);
+        play(&mut app);
         assert!(requests(&mut app).is_empty());
 
         // Switching episodes records local progress on the old one.
         press(&mut app, KeyCode::Up);
-        press(&mut app, KeyCode::Enter);
+        play(&mut app);
         assert_eq!(requests(&mut app).len(), 1);
         let Some(EpisodeLoad::Loaded(eps)) = app.episodes_for(0) else {
             panic!("episodes not loaded");
@@ -1446,14 +1485,14 @@ mod tests {
             ]),
         });
 
-        press(&mut app, KeyCode::Enter);
+        play(&mut app);
         assert!(requests(&mut app).is_empty());
         let t = draw(&mut app, 120, 30);
         assert!(format!("{}", t.backend()).contains("✗ Episode nourl"));
         assert!(format!("{}", t.backend()).contains("episode has no audio URL"));
 
         press(&mut app, KeyCode::Down);
-        press(&mut app, KeyCode::Enter);
+        play(&mut app);
         assert_eq!(requests(&mut app).len(), 1);
         app.player_failed("couldn't start mpv; is it installed and on PATH?".into());
         let t = draw(&mut app, 140, 30);
@@ -1463,7 +1502,7 @@ mod tests {
         press(&mut app, KeyCode::Up);
         press(&mut app, KeyCode::Down);
         app.now_playing = None;
-        press(&mut app, KeyCode::Enter);
+        play(&mut app);
         app.apply_player_event(PlayerEvent::FileLoaded);
         app.apply_player_event(PlayerEvent::Exited("mpv exited".into()));
         assert_eq!(
@@ -1492,7 +1531,7 @@ mod tests {
 
         // e3 resumes at 1200s. Nothing is saved while loading.
         press(&mut app, KeyCode::Down);
-        press(&mut app, KeyCode::Enter);
+        play(&mut app);
         app.apply_player_event(PlayerEvent::Paused(true));
         assert!(saved(&mut app).is_empty());
         app.apply_player_event(PlayerEvent::Paused(false));
@@ -1525,7 +1564,7 @@ mod tests {
 
         // On switching episodes: the old one is saved; the new one isn't yet.
         press(&mut app, KeyCode::Up);
-        press(&mut app, KeyCode::Enter);
+        play(&mut app);
         assert_eq!(
             saved(&mut app),
             [("e3".into(), 1271, 3500, PlayingStatus::InProgress)]
@@ -1539,7 +1578,7 @@ mod tests {
         app.apply_episodes(loaded(0));
 
         // Finishing marks the episode played at its full length.
-        press(&mut app, KeyCode::Enter); // e1
+        play(&mut app); // e1
         app.apply_player_event(PlayerEvent::FileLoaded);
         app.apply_player_event(PlayerEvent::Duration(3000));
         app.apply_player_event(PlayerEvent::Position(2999));
@@ -1555,7 +1594,7 @@ mod tests {
 
         // The player dying mid-episode saves where it got to.
         press(&mut app, KeyCode::Down);
-        press(&mut app, KeyCode::Enter); // e3
+        play(&mut app); // e3
         app.apply_player_event(PlayerEvent::FileLoaded);
         app.apply_player_event(PlayerEvent::Position(1210));
         app.apply_player_event(PlayerEvent::Exited("mpv exited".into()));
@@ -1573,7 +1612,7 @@ mod tests {
         let mut app = library();
         press(&mut app, KeyCode::Enter);
         app.apply_episodes(loaded(0));
-        press(&mut app, KeyCode::Enter);
+        play(&mut app);
         app.apply_player_event(PlayerEvent::FileLoaded);
 
         app.apply_sync_result(Err("HTTP request failed".into()));
@@ -1739,7 +1778,7 @@ mod tests {
 
         press(&mut app, KeyCode::Char('u'));
         press(&mut app, KeyCode::Down);
-        press(&mut app, KeyCode::Enter);
+        play(&mut app);
 
         // It moves to the top, as "play now", and plays once prepared.
         assert_eq!(queue_uuids(&app), ["other", "e1"]);
@@ -1770,7 +1809,7 @@ mod tests {
 
         // Enter on the current episode while it plays does nothing.
         app.apply_player_event(PlayerEvent::FileLoaded);
-        press(&mut app, KeyCode::Enter);
+        play(&mut app);
         assert!(requests(&mut app).is_empty());
     }
 
@@ -1940,7 +1979,7 @@ mod tests {
         press(&mut app, KeyCode::Enter);
         app.apply_episodes(loaded(0));
         press(&mut app, KeyCode::Down);
-        press(&mut app, KeyCode::Enter);
+        play(&mut app);
         app.apply_player_event(PlayerEvent::FileLoaded);
         let start = app.now_playing.as_ref().unwrap().position;
         app.apply_player_event(PlayerEvent::Position(start + 20));
@@ -2037,7 +2076,7 @@ mod tests {
     #[test]
     fn the_playing_episode_is_not_queued_again() {
         let mut app = episodes_and_queue();
-        press(&mut app, KeyCode::Enter);
+        play(&mut app);
         let playing = app.playing_uuid().unwrap().to_string();
         changes(&mut app);
         press(&mut app, KeyCode::Char('n'));
@@ -2174,7 +2213,7 @@ mod tests {
         assert_eq!(queue_uuids(&app), ["now", "r2"]);
 
         // Progress shows in the list, and is saved for the right podcast.
-        press(&mut app, KeyCode::Enter);
+        play(&mut app);
         assert_eq!(app.playing_uuid(), Some("r1"));
         assert_eq!(app.now_playing.as_ref().unwrap().podcast_title, "Podcast 1");
         app.apply_player_event(PlayerEvent::FileLoaded);
@@ -2445,5 +2484,123 @@ mod tests {
         press(&mut app, KeyCode::Char('?'));
         press(&mut app, KeyCode::Char('u'));
         assert!(app.help.is_none() && app.up_next_screen.is_some());
+    }
+
+    fn notes(app: &mut App, uuid: &str, result: Result<&str, &str>) {
+        app.apply_notes(NotesLoaded {
+            episode_uuid: uuid.into(),
+            result: result.map(Into::into).map_err(Into::into),
+        });
+    }
+
+    #[test]
+    fn episode_page_shows_details_and_notes() {
+        let mut app = episodes_and_queue();
+        press(&mut app, KeyCode::Down); // e3
+        for key in [KeyCode::Char('i'), KeyCode::Enter] {
+            press(&mut app, key);
+            assert!(app.info.is_some() && requests(&mut app).is_empty());
+            press(&mut app, KeyCode::Esc);
+            assert!(app.info.is_none() && app.episode_screen.is_some());
+        }
+        // Fetched once.
+        assert_eq!(std::mem::take(&mut app.pending_notes), ["e3"]);
+
+        press(&mut app, KeyCode::Char('i'));
+        let show = |app: &mut App| format!("{}", draw(app, 100, 24).backend());
+        let screen = show(&mut app);
+        for text in [
+            "Episode e3",
+            "Podcast 0",
+            "2026-11-26 · 1h 00m · 40m left",
+            "Loading show notes",
+        ] {
+            assert!(screen.contains(text), "{text}: {screen}");
+        }
+        assert!(!screen.contains("Up Next"), "{screen}");
+        notes(&mut app, "e3", Err("offline"));
+        assert!(show(&mut app).contains("offline"));
+        press(&mut app, KeyCode::Char('r'));
+        assert_eq!(app.pending_notes, ["e3"]);
+        let long: String = (0..60).map(|i| format!("<p>Part {i}</p>")).collect();
+        notes(&mut app, "e3", Ok(&long));
+        let screen = show(&mut app);
+        assert!(
+            screen.contains("Part 3 ") && screen.contains("scroll · 0%"),
+            "{screen}"
+        );
+        press(&mut app, KeyCode::End);
+        let screen = show(&mut app);
+        assert!(
+            screen.contains("Part 59") && !screen.contains("Part 3 "),
+            "{screen}"
+        );
+
+        // Its keys work on the episode itself.
+        press(&mut app, KeyCode::Char('n'));
+        press(&mut app, KeyCode::Home);
+        assert!(show(&mut app).contains("Number 1 in Up Next"));
+        press(&mut app, KeyCode::Char('a'));
+        let screen = show(&mut app);
+        assert!(
+            screen.contains("archived") && screen.contains("a unarchive"),
+            "{screen}"
+        );
+        assert_eq!(send_archives(&mut app).len(), 1);
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(app.playing_uuid(), Some("e3"));
+        assert!(matches!(
+            requests(&mut app).as_slice(),
+            [PlayerRequest::Play { start_at: 1200, .. }]
+        ));
+        assert!(show(&mut app).contains("Playing now"));
+
+        for (w, h) in [(1, 1), (10, 5), (40, 10)] {
+            draw(&mut app, w, h);
+        }
+        press(&mut app, KeyCode::Char('?'));
+        let screen = show(&mut app);
+        assert!(
+            screen.contains("Play the episode") && !screen.contains("scroll"),
+            "{screen}"
+        );
+        press(&mut app, KeyCode::Esc);
+        assert!(app.info.is_some());
+        press(&mut app, KeyCode::Char('u'));
+        assert!(app.info.is_none() && app.up_next_screen.is_some());
+    }
+
+    #[test]
+    fn episode_page_stays_on_its_episode() {
+        let mut app = library();
+        server_queue(
+            &mut app,
+            vec![
+                queued("now", "uuid-0"),
+                queued("a", "uuid-1"),
+                queued("b", "uuid-2"),
+            ],
+        );
+        press(&mut app, KeyCode::Char('u'));
+        press(&mut app, KeyCode::Down);
+        press(&mut app, KeyCode::Char('i'));
+        let screen = format!("{}", draw(&mut app, 100, 24).backend());
+        assert!(
+            screen.contains("Queued a") && screen.contains("Number 1"),
+            "{screen}"
+        );
+        notes(&mut app, "a", Ok(""));
+        let screen = format!("{}", draw(&mut app, 100, 24).backend());
+        assert!(screen.contains("no show notes"), "{screen}");
+
+        // The list changes underneath.
+        server_queue(
+            &mut app,
+            vec![queued("now", "uuid-0"), queued("b", "uuid-2")],
+        );
+        app.up_next_changes.clear();
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(app.playing_uuid(), Some("a"));
+        assert_eq!(changes(&mut app), [("now", "a".to_string())]);
     }
 }

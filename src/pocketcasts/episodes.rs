@@ -70,6 +70,14 @@ pub(crate) struct EpisodeSync {
     pub starred: Option<bool>,
 }
 
+// ---- Show notes (public: GET podcast-api.pocketcasts.com/episode/show_notes/{uuid}) ----
+
+#[derive(Deserialize)]
+pub(crate) struct ShowNotesResponse {
+    #[serde(default)]
+    pub show_notes: Option<String>,
+}
+
 // ---- New releases (POST /user/new_releases, with an empty object) ----
 
 #[derive(Deserialize)]
