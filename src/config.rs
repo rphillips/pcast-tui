@@ -19,12 +19,16 @@ password: ''
 
 # How fast to play, from 0.5 to 3.
 # speed: 1.0
+
+# Mark covers of podcasts with a new episode with a dot: true or false.
+# new_episode_badge: true
 ";
 
 pub struct Settings {
     pub email: String,
     pub password: String,
     pub speed: Speed,
+    pub new_episode_badge: bool,
 }
 
 #[derive(Default, Deserialize)]
@@ -33,6 +37,7 @@ struct Config {
     email: Option<String>,
     password: Option<String>,
     speed: Option<f64>,
+    new_episode_badge: Option<bool>,
 }
 
 /// The settings to use. `POCKETCASTS_EMAIL` and `POCKETCASTS_PASSWORD` take
@@ -74,6 +79,7 @@ fn load_from(
             email: email.clone(),
             password: password.clone(),
             speed: Speed::NORMAL,
+            new_episode_badge: true,
         });
     }
 
@@ -99,6 +105,7 @@ fn load_from(
             .or(set(config.password))
             .with_context(|| missing("password"))?,
         speed,
+        new_episode_badge: config.new_episode_badge.unwrap_or(true),
     })
 }
 
@@ -274,5 +281,26 @@ mod tests {
         assert_eq!(speed("speed: 2\n").unwrap(), "2.0x");
         let err = speed("speed: 13\n").unwrap_err().to_string();
         assert!(err.contains("from 0.5 to 3"), "{err}");
+    }
+
+    #[test]
+    fn badge_can_be_turned_off() {
+        let config = TempConfig::new("badge");
+        let login = |name: &str| Some(name.to_string());
+        let badge = || load_from(login, Some(config.path())).map(|s| s.new_episode_badge);
+        assert!(badge().unwrap()); // no file
+        for (text, on) in [
+            ("email: a\n", true),
+            ("new_episode_badge:\n", true),
+            ("new_episode_badge: true\n", true),
+            ("new_episode_badge: false\n", false),
+            ("new_episode_badge: on\n", true),
+            ("new_episode_badge: off\n", false),
+        ] {
+            config.write(text);
+            assert_eq!(badge().map_err(|e| e.to_string()), Ok(on), "{text}");
+        }
+        config.write("new_episode_badge: maybe\n");
+        assert!(badge().is_err());
     }
 }

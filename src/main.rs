@@ -53,7 +53,9 @@ async fn main() -> anyhow::Result<()> {
     let font = picker.font_size();
     let art_size = app::art_size(font.width, font.height);
 
-    let app = App::new(list.podcasts, list.folders, art_size).with_speed(settings.speed);
+    let app = App::new(list.podcasts, list.folders, art_size)
+        .with_speed(settings.speed)
+        .with_badges(settings.new_episode_badge);
     let jobs = app.artwork_jobs();
 
     let client = Arc::new(client);

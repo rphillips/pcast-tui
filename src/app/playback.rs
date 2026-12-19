@@ -425,13 +425,17 @@ impl App {
             };
         }
 
-        self.progress_updates.push(ProgressUpdate {
+        let update = ProgressUpdate {
             episode_uuid: np.episode_uuid.clone(),
             podcast_uuid: np.podcast_uuid.clone(),
             position,
             duration: np.duration.unwrap_or(0),
             status,
-        });
+        };
+        if let Some(podcast) = self.podcast_by_latest(&update.podcast_uuid, &update.episode_uuid) {
+            podcast.set_latest_status(status);
+        }
+        self.progress_updates.push(update);
     }
 
     pub(super) fn apply_sync_result(&mut self, result: Result<(), String>) {
