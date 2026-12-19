@@ -88,7 +88,7 @@ fn episode_page_shows_details_and_notes() {
     press(&mut app, KeyCode::Esc);
     assert!(app.info.is_some());
     press(&mut app, KeyCode::Char('u'));
-    assert!(app.info.is_none() && app.up_next_screen.is_some());
+    assert!(app.info.is_none() && app.up_next.screen.is_some());
 }
 
 #[test]
@@ -119,7 +119,7 @@ fn episode_page_stays_on_its_episode() {
         &mut app,
         vec![queued("now", "uuid-0"), queued("b", "uuid-2")],
     );
-    app.up_next_changes.clear();
+    app.up_next.changes.clear();
     press(&mut app, KeyCode::Enter);
     assert_eq!(app.playing_uuid(), Some("a"));
     assert_eq!(changes(&mut app), [("now", "a".to_string())]);

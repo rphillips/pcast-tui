@@ -9,7 +9,7 @@ use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 
 use crate::app::archive::{ArchiveUpdate, archive_worker};
 use crate::app::playback::{ProgressUpdate, progress_worker};
-use crate::app::up_next_worker;
+use crate::app::up_next::up_next_worker;
 use crate::test_server::Server;
 use pcast_tui::pocketcasts::{Client, PlayingStatus, UpNextChange, UpNextEpisode};
 
@@ -107,6 +107,34 @@ async fn queue_edits_are_sent_in_order() {
         .await
         .unwrap()
         .unwrap();
+}
+
+#[tokio::test]
+async fn quitting_finishes_the_queue_edits() {
+    let (server, client) = start().await;
+    server.reply(SYNC, 200, "{}");
+    server.reply(REMOVE, 500, "problem");
+    let (requests, rx) = unbounded_channel();
+    let (tx, _results) = unbounded_channel();
+    let worker = tokio::spawn(up_next_worker(client, rx, tx));
+    let edits = [
+        UpNextChange::PlayNext(episode("a")),
+        UpNextChange::Remove(episode("b")),
+        UpNextChange::PlayLast(episode("c")),
+    ];
+    for (id, edit) in (1..).zip(edits) {
+        requests.send((id, vec![edit])).unwrap();
+    }
+    drop(requests);
+    tokio::time::timeout(Duration::from_secs(10), worker)
+        .await
+        .unwrap()
+        .unwrap();
+    // Without reading the queue, which nobody would see.
+    assert_eq!(
+        sent(&server),
+        expected(&[(SYNC, "a"), (REMOVE, "b"), (SYNC, "c")])
+    );
 }
 
 #[tokio::test]

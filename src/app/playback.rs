@@ -225,7 +225,7 @@ impl App {
         match self.episodes.get(&podcast_uuid) {
             Some(EpisodeLoad::Loaded(_)) => self.resolve_now_playing(&podcast_uuid),
             Some(EpisodeLoad::Loading) => {} // resolved when the fetch lands
-            _ if podcast_uuid.is_empty() || self.up_next_progress.contains_key(&episode.uuid) => {
+            _ if podcast_uuid.is_empty() || self.up_next.progress.contains_key(&episode.uuid) => {
                 self.resolve_now_playing(&podcast_uuid)
             }
             _ => self.request_episodes(&podcast_uuid),
@@ -249,7 +249,7 @@ impl App {
             np.url = ep.url.clone().or(np.url.take());
             np.duration = ep.duration;
             np.position = resume_point(ep);
-        } else if let Some(progress) = self.up_next_progress.get(&np.episode_uuid) {
+        } else if let Some(progress) = self.up_next.progress.get(&np.episode_uuid) {
             np.duration = progress.duration;
             np.position = progress.played_up_to;
         }
@@ -447,7 +447,7 @@ impl App {
             };
         }
 
-        if let Some(progress) = self.up_next_progress.get_mut(&np.episode_uuid) {
+        if let Some(progress) = self.up_next.progress.get_mut(&np.episode_uuid) {
             progress.played_up_to = if status == PlayingStatus::Played {
                 0
             } else {

@@ -152,7 +152,7 @@ impl App {
     /// What went wrong saving to the user's account, for the footer.
     pub(super) fn save_warning(&self) -> Option<String> {
         let archive = self.archive.error.as_ref();
-        let up_next = self.up_next_error.as_ref();
+        let up_next = self.up_next.error.as_ref();
         archive
             .map(|err| format!(" ⚠ Archiving failed: {err}"))
             .or(up_next.map(|err| format!(" ⚠ Up Next not synced: {err}")))

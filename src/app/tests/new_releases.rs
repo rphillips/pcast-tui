@@ -95,7 +95,7 @@ fn new_releases_open_over_other_screens() {
     press(&mut app, KeyCode::Char('u'));
     // From Up Next, N goes to New Releases rather than closing it.
     press(&mut app, KeyCode::Char('N'));
-    assert!(app.up_next_screen.is_none() && app.new_releases.screen.is_some());
+    assert!(app.up_next.screen.is_none() && app.new_releases.screen.is_some());
     press(&mut app, KeyCode::Esc);
     assert!(app.new_releases.screen.is_none() && app.episode_screen.is_some());
     press(&mut app, KeyCode::Char('N'));

@@ -5,7 +5,7 @@ use super::*;
 #[test]
 fn startup_shows_top_of_up_next_ready_to_play() {
     let mut app = library();
-    assert!(app.up_next_refresh, "loads Up Next on startup");
+    assert!(app.up_next.refresh, "loads Up Next on startup");
 
     server_queue(
         &mut app,
@@ -51,7 +51,7 @@ fn up_next_screen_reorders_queue() {
         ],
     );
     app.pending_fetches.clear();
-    app.up_next_changes.clear();
+    app.up_next.changes.clear();
 
     press(&mut app, KeyCode::Char('u'));
     let t = draw(&mut app, 140, 30);
@@ -65,15 +65,15 @@ fn up_next_screen_reorders_queue() {
     // The current episode can't be moved.
     shift(&mut app, KeyCode::Down);
     assert_eq!(queue_uuids(&app), ["now", "a", "b", "c"]);
-    assert!(app.up_next_changes.is_empty());
+    assert!(app.up_next.changes.is_empty());
 
     // Shift+Down moves "a" below "b" and syncs the whole order.
     press(&mut app, KeyCode::Down);
     shift(&mut app, KeyCode::Down);
     assert_eq!(queue_uuids(&app), ["now", "b", "a", "c"]);
-    assert_eq!(app.up_next_screen.as_ref().unwrap().selected, 2);
+    assert_eq!(app.up_next.screen.as_ref().unwrap().selected, 2);
     // The whole new order is sent, current episode first.
-    match app.up_next_changes.as_slice() {
+    match app.up_next.changes.as_slice() {
         [UpNextChange::Replace(episodes)] => {
             let order: Vec<&str> = episodes.iter().map(|e| e.uuid.as_str()).collect();
             assert_eq!(order, ["now", "b", "a", "c"]);
@@ -88,10 +88,10 @@ fn up_next_screen_reorders_queue() {
     press(&mut app, KeyCode::Char('G'));
     shift(&mut app, KeyCode::Down);
     assert_eq!(queue_uuids(&app), ["now", "a", "b", "c"]);
-    assert_eq!(app.up_next_changes.len(), 2);
+    assert_eq!(app.up_next.changes.len(), 2);
 
     // A reply to an older sync doesn't undo the newer edit.
-    app.up_next_last_request = 5;
+    app.up_next.last_request = 5;
     app.apply_up_next_synced(UpNextSynced {
         id: 4,
         list: Some(UpNextList {
@@ -104,10 +104,10 @@ fn up_next_screen_reorders_queue() {
 
     // u and Esc both close the screen.
     press(&mut app, KeyCode::Char('u'));
-    assert!(app.up_next_screen.is_none());
+    assert!(app.up_next.screen.is_none());
     press(&mut app, KeyCode::Char('u'));
     press(&mut app, KeyCode::Esc);
-    assert!(app.up_next_screen.is_none());
+    assert!(app.up_next.screen.is_none());
 }
 
 #[test]
@@ -118,7 +118,7 @@ fn enter_in_up_next_plays_that_episode_now() {
         &mut app,
         vec![queued("e1", "uuid-0"), queued("other", "unsubscribed")],
     );
-    app.up_next_changes.clear();
+    app.up_next.changes.clear();
 
     press(&mut app, KeyCode::Char('u'));
     press(&mut app, KeyCode::Down);
@@ -127,10 +127,10 @@ fn enter_in_up_next_plays_that_episode_now() {
     // It moves to the top, as "play now", and plays once prepared.
     assert_eq!(queue_uuids(&app), ["other", "e1"]);
     assert!(matches!(
-        app.up_next_changes.as_slice(),
+        app.up_next.changes.as_slice(),
         [UpNextChange::PlayNow(episode)] if episode.uuid == "other"
     ));
-    assert_eq!(app.up_next_screen.as_ref().unwrap().selected, 0);
+    assert_eq!(app.up_next.screen.as_ref().unwrap().selected, 0);
     assert_eq!(std::mem::take(&mut app.pending_fetches), ["unsubscribed"]);
 
     // Unsubscribed podcast whose list fails to load: play from the start
@@ -160,7 +160,7 @@ fn enter_in_up_next_plays_that_episode_now() {
 #[test]
 fn up_next_errors_are_shown() {
     let mut app = library();
-    app.up_next_last_request = 1;
+    app.up_next.last_request = 1;
     app.apply_up_next_synced(UpNextSynced {
         id: 1,
         list: None,
@@ -172,9 +172,9 @@ fn up_next_errors_are_shown() {
     assert!(app.now_playing.is_none());
 
     // r retries.
-    app.up_next_refresh = false;
+    app.up_next.refresh = false;
     press(&mut app, KeyCode::Char('r'));
-    assert!(app.up_next_refresh);
+    assert!(app.up_next.refresh);
 
     server_queue(&mut app, vec![]);
     let t = draw(&mut app, 120, 30);
@@ -183,7 +183,7 @@ fn up_next_errors_are_shown() {
     // A failed edit after loading shows a warning and keeps the queue.
     server_queue(&mut app, vec![queued("a", "uuid-0")]);
     app.apply_up_next_synced(UpNextSynced {
-        id: app.up_next_last_request,
+        id: app.up_next.last_request,
         list: None,
         error: Some("offline".into()),
     });
@@ -195,7 +195,7 @@ fn up_next_errors_are_shown() {
 #[test]
 fn up_next_saved_position_is_used_without_fetching() {
     let mut app = library();
-    app.up_next_last_request = 1;
+    app.up_next.last_request = 1;
     let mut progress = HashMap::new();
     progress.insert(
         "x".to_string(),
@@ -233,11 +233,11 @@ fn up_next_saved_position_is_used_without_fetching() {
     app.apply_player_event(PlayerEvent::FileLoaded);
     app.apply_player_event(PlayerEvent::Position(1900));
     app.apply_player_event(PlayerEvent::Paused(true));
-    assert_eq!(app.up_next_progress["x"].played_up_to, 1900);
+    assert_eq!(app.up_next.progress["x"].played_up_to, 1900);
 
     // An edit that fails but leaves a readable queue shows a warning and
     // adopts the server's queue.
-    app.up_next_last_request = 2;
+    app.up_next.last_request = 2;
     app.apply_up_next_synced(UpNextSynced {
         id: 2,
         list: Some(UpNextList {
@@ -247,7 +247,7 @@ fn up_next_saved_position_is_used_without_fetching() {
         error: Some("HTTP 404".into()),
     });
     assert_eq!(queue_uuids(&app), ["x"]);
-    assert_eq!(app.up_next_error.as_deref(), Some("HTTP 404"));
+    assert_eq!(app.up_next.error.as_deref(), Some("HTTP 404"));
 }
 
 #[test]
@@ -315,7 +315,7 @@ fn adding_before_the_queue_loads_waits_for_the_server() {
     press(&mut app, KeyCode::Enter);
     app.apply_episodes(loaded(0));
     press(&mut app, KeyCode::Char('n'));
-    assert!(matches!(app.up_next, UpNextState::Loading));
+    assert!(matches!(app.up_next.state, UpNextState::Loading));
     assert_eq!(changes(&mut app).len(), 1);
 }
 
@@ -336,7 +336,7 @@ fn x_removes_from_the_up_next_screen() {
     press(&mut app, KeyCode::End);
     press(&mut app, KeyCode::Char('x'));
     assert_eq!(queue_uuids(&app), ["now", "a"]);
-    assert_eq!(app.up_next_screen.as_ref().unwrap().selected, 1);
+    assert_eq!(app.up_next.screen.as_ref().unwrap().selected, 1);
     assert_eq!(app.playing_uuid(), Some("now"));
 
     // Removing what's playing goes on to the next.

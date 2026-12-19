@@ -294,7 +294,7 @@ fn failed_saves_are_shown_until_one_succeeds() {
 #[test]
 fn arrows_skip() {
     let mut app = library();
-    app.up_next_last_request = 1;
+    app.up_next.last_request = 1;
     app.apply_up_next_synced(UpNextSynced {
         id: 1,
         list: Some(UpNextList {

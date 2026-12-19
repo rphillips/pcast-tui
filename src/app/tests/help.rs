@@ -84,5 +84,5 @@ fn keys_while_the_help_is_open() {
     assert!(app.help.is_none() && app.episode_screen.is_some());
     press(&mut app, KeyCode::Char('?'));
     press(&mut app, KeyCode::Char('u'));
-    assert!(app.help.is_none() && app.up_next_screen.is_some());
+    assert!(app.help.is_none() && app.up_next.screen.is_some());
 }

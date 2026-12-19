@@ -14,10 +14,13 @@ mod up_next;
 
 use super::episode_art::ArtFetched;
 use super::playback::PlayState;
+use super::up_next::{UpNextState, UpNextSynced};
 use super::*;
 use crossterm::event::KeyEvent;
 use pcast_tui::pocketcasts::NewRelease;
-use pcast_tui::pocketcasts::{PlayingStatus, UpNextEpisode, UpNextList};
+use pcast_tui::pocketcasts::{
+    PlayingStatus, UpNextChange, UpNextEpisode, UpNextList, UpNextProgress,
+};
 use ratatui::{Terminal, backend::TestBackend};
 use serde_json::json;
 
@@ -160,10 +163,10 @@ fn queued(uuid: &str, podcast: &str) -> UpNextEpisode {
 
 /// Simulate the run loop sending a sync and the server answering it.
 fn server_queue(app: &mut App, episodes: Vec<UpNextEpisode>) {
-    app.up_next_refresh = false;
-    app.up_next_last_request += 1;
-    app.up_next_changes.clear();
-    let id = app.up_next_last_request;
+    app.up_next.refresh = false;
+    app.up_next.last_request += 1;
+    app.up_next.changes.clear();
+    let id = app.up_next.last_request;
     app.apply_up_next_synced(UpNextSynced {
         id,
         list: Some(UpNextList {
@@ -184,7 +187,7 @@ fn shift(app: &mut App, code: KeyCode) {
 
 /// The kind and episode of each queue edit waiting to be sent.
 fn changes(app: &mut App) -> Vec<(&'static str, String)> {
-    std::mem::take(&mut app.up_next_changes)
+    std::mem::take(&mut app.up_next.changes)
         .into_iter()
         .map(|change| match change {
             UpNextChange::PlayNow(e) => ("now", e.uuid),

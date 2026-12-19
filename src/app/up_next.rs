@@ -6,6 +6,9 @@
 //! server, and that copy replaces the local one if it answers the most recent
 //! request (so a slow reply can't undo a newer edit).
 
+use std::collections::HashMap;
+use std::sync::Arc;
+
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::{
     Frame,
@@ -15,8 +18,40 @@ use ratatui::{
     widgets::{Block, BorderType, Cell, Paragraph, Row, Table, TableState, Wrap},
 };
 
+use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
+
 use super::App;
-use pcast_tui::pocketcasts::{UpNextChange, UpNextEpisode, UpNextList};
+use pcast_tui::pocketcasts::{Client, UpNextChange, UpNextEpisode, UpNextList, UpNextProgress};
+
+/// The queue, and what's needed to keep it in step with the server's.
+pub(super) struct UpNext {
+    pub state: UpNextState,
+    pub screen: Option<UpNextScreen>,
+    /// Edits for the run loop to send.
+    pub changes: Vec<UpNextChange>,
+    /// Ask the server for the queue even without changes (startup, `r`).
+    pub refresh: bool,
+    /// Id of the newest sync sent.
+    pub last_request: u64,
+    /// Why the last sync failed, until one succeeds.
+    pub error: Option<String>,
+    /// Saved positions of queued episodes, from the last read.
+    pub progress: HashMap<String, UpNextProgress>,
+}
+
+impl Default for UpNext {
+    fn default() -> Self {
+        Self {
+            state: UpNextState::Loading,
+            screen: None,
+            changes: Vec::new(),
+            refresh: true,
+            last_request: 0,
+            error: None,
+            progress: HashMap::new(),
+        }
+    }
+}
 
 pub(super) enum UpNextState {
     Loading,
@@ -41,10 +76,41 @@ pub(super) struct UpNextSynced {
     pub error: Option<String>,
 }
 
+/// Send edits one batch at a time, in order, re-reading the queue after each
+/// batch. Ends when the sender of `requests` is gone and all are sent.
+pub(super) async fn up_next_worker(
+    client: Arc<Client>,
+    mut requests: UnboundedReceiver<(u64, Vec<UpNextChange>)>,
+    results: UnboundedSender<UpNextSynced>,
+) {
+    while let Some((id, changes)) = requests.recv().await {
+        let mut error = None;
+        for change in &changes {
+            if let Err(err) = client.update_up_next(change).await {
+                error.get_or_insert(err.to_string());
+            }
+        }
+        // Nobody needs it when quitting, and other edits may be waiting.
+        if requests.is_closed() {
+            continue;
+        }
+        let list = match client.up_next().await {
+            Ok(list) => Some(list),
+            Err(err) => {
+                error.get_or_insert(err.to_string());
+                None
+            }
+        };
+        if results.send(UpNextSynced { id, list, error }).is_err() {
+            break;
+        }
+    }
+}
+
 impl App {
     /// The queue, current episode first (empty until loaded).
     pub(super) fn up_next_list(&self) -> &[UpNextEpisode] {
-        match &self.up_next {
+        match &self.up_next.state {
             UpNextState::Loaded(list) => list,
             _ => &[],
         }
@@ -53,10 +119,10 @@ impl App {
     /// The local queue for editing. Edits made before the first load still
     /// reach the server; the server's reply then replaces this copy.
     fn up_next_list_mut(&mut self) -> &mut Vec<UpNextEpisode> {
-        if !matches!(self.up_next, UpNextState::Loaded(_)) {
-            self.up_next = UpNextState::Loaded(Vec::new());
+        if !matches!(self.up_next.state, UpNextState::Loaded(_)) {
+            self.up_next.state = UpNextState::Loaded(Vec::new());
         }
-        match &mut self.up_next {
+        match &mut self.up_next.state {
             UpNextState::Loaded(list) => list,
             _ => unreachable!("just set"),
         }
@@ -68,14 +134,14 @@ impl App {
         let list = self.up_next_list_mut();
         list.retain(|e| e.uuid != episode.uuid);
         list.insert(0, episode.clone());
-        self.up_next_changes.push(UpNextChange::PlayNow(episode));
+        self.up_next.changes.push(UpNextChange::PlayNow(episode));
     }
 
     pub(super) fn up_next_remove(&mut self, uuid: &str) {
         let list = self.up_next_list_mut();
         if let Some(pos) = list.iter().position(|e| e.uuid == uuid) {
             let episode = list.remove(pos);
-            self.up_next_changes.push(UpNextChange::Remove(episode));
+            self.up_next.changes.push(UpNextChange::Remove(episode));
         }
     }
 
@@ -90,7 +156,7 @@ impl App {
             return;
         }
         // If the queue hasn't loaded, the server's reply will show it.
-        if let UpNextState::Loaded(list) = &mut self.up_next {
+        if let UpNextState::Loaded(list) = &mut self.up_next.state {
             list.retain(|e| e.uuid != episode.uuid);
             let at = if last { list.len() } else { list.len().min(1) };
             list.insert(at, episode.clone());
@@ -98,7 +164,7 @@ impl App {
                 self.prepare_now_playing(&episode, false);
             }
         }
-        self.up_next_changes.push(if last {
+        self.up_next.changes.push(if last {
             UpNextChange::PlayLast(episode)
         } else {
             UpNextChange::PlayNext(episode)
@@ -126,7 +192,7 @@ impl App {
             }
         }
         let last = self.up_next_list().len().saturating_sub(1);
-        if let Some(screen) = &mut self.up_next_screen {
+        if let Some(screen) = &mut self.up_next.screen {
             screen.selected = screen.selected.min(last);
         }
     }
@@ -139,7 +205,7 @@ impl App {
     /// Move the selected queued episode one place up (-1) or down (+1).
     /// The current episode (row 0) stays put.
     fn up_next_move(&mut self, delta: isize) {
-        let Some(screen) = &self.up_next_screen else {
+        let Some(screen) = &self.up_next.screen else {
             return;
         };
         let from = screen.selected;
@@ -155,8 +221,8 @@ impl App {
         list.swap(from, to);
         // Like the web player: send the whole new order, current first.
         let episodes = list.clone();
-        self.up_next_changes.push(UpNextChange::Replace(episodes));
-        if let Some(screen) = &mut self.up_next_screen {
+        self.up_next.changes.push(UpNextChange::Replace(episodes));
+        if let Some(screen) = &mut self.up_next.screen {
             screen.selected = to;
         }
     }
@@ -177,7 +243,7 @@ impl App {
         self.save_progress();
         self.up_next_play_now(episode.clone());
         self.prepare_now_playing(&episode, true);
-        if let Some(screen) = &mut self.up_next_screen {
+        if let Some(screen) = &mut self.up_next.screen {
             screen.selected = 0;
         }
     }
@@ -185,22 +251,22 @@ impl App {
     pub(super) fn apply_up_next_synced(&mut self, synced: UpNextSynced) {
         // A reply to an older request may predate newer local edits.
         if let Some(list) = synced.list
-            && synced.id == self.up_next_last_request
+            && synced.id == self.up_next.last_request
         {
-            self.up_next = UpNextState::Loaded(list.episodes);
-            self.up_next_progress = list.progress;
+            self.up_next.state = UpNextState::Loaded(list.episodes);
+            self.up_next.progress = list.progress;
         }
         match synced.error {
-            Some(err) if matches!(self.up_next, UpNextState::Loading) => {
-                self.up_next = UpNextState::Failed(err);
+            Some(err) if matches!(self.up_next.state, UpNextState::Loading) => {
+                self.up_next.state = UpNextState::Failed(err);
                 return;
             }
-            Some(err) => self.up_next_error = Some(err),
-            None => self.up_next_error = None,
+            Some(err) => self.up_next.error = Some(err),
+            None => self.up_next.error = None,
         }
 
         let len = self.up_next_list().len();
-        if let Some(screen) = &mut self.up_next_screen {
+        if let Some(screen) = &mut self.up_next.screen {
             screen.selected = screen.selected.min(len.saturating_sub(1));
         }
 
@@ -213,8 +279,8 @@ impl App {
     }
 
     pub(super) fn toggle_up_next_screen(&mut self) {
-        if self.up_next_screen.take().is_none() {
-            self.up_next_screen = Some(UpNextScreen {
+        if self.up_next.screen.take().is_none() {
+            self.up_next.screen = Some(UpNextScreen {
                 selected: 0,
                 offset: 0,
                 page: 1,
@@ -224,7 +290,7 @@ impl App {
 
     pub(super) fn handle_up_next_key(&mut self, key: KeyEvent) {
         let len = self.up_next_list().len();
-        let Some(screen) = &mut self.up_next_screen else {
+        let Some(screen) = &mut self.up_next.screen else {
             return;
         };
         let last = len.saturating_sub(1);
@@ -266,7 +332,7 @@ impl App {
                     self.set_archived(&podcast, &uuid, true);
                 }
             }
-            KeyCode::Char('r') => self.up_next_refresh = true,
+            KeyCode::Char('r') => self.up_next.refresh = true,
             code => {
                 super::move_in_list(code, &mut screen.selected, screen.page, last);
             }
@@ -279,7 +345,7 @@ impl App {
         if count > 1 {
             title.push(format!("· {} queued ", count - 1).dark_gray());
         }
-        if let Some(err) = &self.up_next_error {
+        if let Some(err) = &self.up_next.error {
             title.push(format!("⚠ not synced: {err} ").red());
         }
         let block = Block::bordered()
@@ -289,7 +355,7 @@ impl App {
         let inner = block.inner(area);
         f.render_widget(block, area);
 
-        let message = match &self.up_next {
+        let message = match &self.up_next.state {
             UpNextState::Loading => Some("Loading Up Next…".to_string()),
             UpNextState::Failed(err) => {
                 Some(format!("Couldn't load Up Next: {err}\n\nPress r to retry."))
@@ -371,7 +437,8 @@ impl App {
         .highlight_symbol("▶ ");
 
         let (offset, selected) = self
-            .up_next_screen
+            .up_next
+            .screen
             .as_ref()
             .map_or((0, 0), |s| (s.offset, s.selected));
         let mut state = TableState::default()
@@ -379,7 +446,7 @@ impl App {
             .with_selected(Some(selected));
         f.render_stateful_widget(table, inner, &mut state);
 
-        if let Some(screen) = &mut self.up_next_screen {
+        if let Some(screen) = &mut self.up_next.screen {
             screen.offset = state.offset();
             screen.page = usize::from(inner.height.saturating_sub(1)).max(1);
         }
@@ -401,7 +468,8 @@ impl App {
             Layout::horizontal([Constraint::Fill(1), Constraint::Length(help_w)]).areas(area);
 
         let selected = self
-            .up_next_screen
+            .up_next
+            .screen
             .as_ref()
             .and_then(|s| self.up_next_list().get(s.selected));
         if let Some(err) = &self.archive.error {

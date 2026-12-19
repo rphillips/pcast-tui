@@ -71,7 +71,7 @@ impl App {
 
     pub(super) fn toggle_new_releases_screen(&mut self) {
         // Up Next covers it, so there it means "show".
-        let covered = self.up_next_screen.take().is_some();
+        let covered = self.up_next.screen.take().is_some();
         if self.new_releases.screen.is_some() {
             if !covered {
                 self.new_releases.screen = None;

@@ -38,10 +38,10 @@ use grid::Cursor;
 use help::HelpScreen;
 use info::{InfoScreen, Notes, NotesLoaded};
 use new_releases::NewReleases;
-use pcast_tui::pocketcasts::{Client, Episode, Folder, Podcast, UpNextChange, UpNextProgress};
+use pcast_tui::pocketcasts::{Client, Episode, Folder, Podcast};
 use playback::{NowPlaying, PlayerRequest, ProgressUpdate, progress_worker, send_progress};
 use sort::{EpisodeSort, GridSort};
-use up_next::{UpNextScreen, UpNextState, UpNextSynced};
+use up_next::{UpNext, up_next_worker};
 
 /// Width of the cover art in terminal columns.
 pub const ART_COLS: u16 = 20;
@@ -119,8 +119,7 @@ pub struct App {
     pending_fetches: Vec<String>,
     new_releases: NewReleases,
     archive: Archive,
-    up_next: UpNextState,
-    up_next_screen: Option<UpNextScreen>,
+    up_next: UpNext,
     /// The episode page, shown over the list it was opened from.
     info: Option<InfoScreen>,
     /// Show notes by episode uuid.
@@ -131,16 +130,6 @@ pub struct App {
     episode_art: EpisodeArt,
     /// The shortcuts of the view above, shown in its place.
     help: Option<HelpScreen>,
-    /// Up Next edits for the run loop to send.
-    up_next_changes: Vec<UpNextChange>,
-    /// Ask the server for the queue even without changes (startup, `r`).
-    up_next_refresh: bool,
-    /// Id of the newest Up Next sync sent.
-    up_next_last_request: u64,
-    /// Why the last Up Next sync failed, until one succeeds.
-    up_next_error: Option<String>,
-    /// Saved positions of queued episodes, from the last Up Next read.
-    up_next_progress: HashMap<String, UpNextProgress>,
     now_playing: Option<NowPlaying>,
     speed: Speed,
     /// Player commands for the run loop to carry out.
@@ -165,33 +154,6 @@ pub struct App {
 
 /// How long quitting waits for the final progress save.
 const QUIT_SYNC_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);
-
-/// Send Up Next edits one batch at a time, in order, re-reading the queue
-/// after each batch.
-async fn up_next_worker(
-    client: Arc<Client>,
-    mut requests: UnboundedReceiver<(u64, Vec<UpNextChange>)>,
-    results: mpsc::UnboundedSender<UpNextSynced>,
-) {
-    while let Some((id, changes)) = requests.recv().await {
-        let mut error = None;
-        for change in &changes {
-            if let Err(err) = client.update_up_next(change).await {
-                error.get_or_insert(err.to_string());
-            }
-        }
-        let list = match client.up_next().await {
-            Ok(list) => Some(list),
-            Err(err) => {
-                error.get_or_insert(err.to_string());
-                None
-            }
-        };
-        if results.send(UpNextSynced { id, list, error }).is_err() {
-            break;
-        }
-    }
-}
 
 /// Move the selection in a list for the usual keys. Returns whether `key` was
 /// one of them.
@@ -317,18 +279,12 @@ impl App {
             pending_fetches: Vec::new(),
             new_releases: NewReleases::default(),
             archive: Archive::default(),
-            up_next: UpNextState::Loading,
-            up_next_screen: None,
+            up_next: UpNext::default(),
             info: None,
             notes: HashMap::new(),
             pending_notes: Vec::new(),
             episode_art: EpisodeArt::new(true),
             help: None,
-            up_next_changes: Vec::new(),
-            up_next_refresh: true,
-            up_next_last_request: 0,
-            up_next_error: None,
-            up_next_progress: HashMap::new(),
             now_playing: None,
             speed: Speed::NORMAL,
             player_requests: Vec::new(),
@@ -414,7 +370,7 @@ impl App {
         let (releases_tx, mut releases_rx) = mpsc::unbounded_channel();
         let (up_next_req_tx, up_next_req_rx) = mpsc::unbounded_channel();
         let (up_next_tx, mut up_next_rx) = mpsc::unbounded_channel();
-        tokio::spawn(up_next_worker(client.clone(), up_next_req_rx, up_next_tx));
+        let queuer = tokio::spawn(up_next_worker(client.clone(), up_next_req_rx, up_next_tx));
         let (archive_req_tx, archive_req_rx) = mpsc::unbounded_channel();
         let (archive_tx, mut archive_rx) = mpsc::unbounded_channel();
         let archiver = tokio::spawn(archive_worker(client.clone(), archive_req_rx, archive_tx));
@@ -509,11 +465,11 @@ impl App {
                 });
             }
 
-            if self.up_next_refresh || !self.up_next_changes.is_empty() {
-                self.up_next_refresh = false;
-                self.up_next_last_request += 1;
-                let changes = std::mem::take(&mut self.up_next_changes);
-                let _ = up_next_req_tx.send((self.up_next_last_request, changes));
+            if self.up_next.refresh || !self.up_next.changes.is_empty() {
+                self.up_next.refresh = false;
+                self.up_next.last_request += 1;
+                let changes = std::mem::take(&mut self.up_next.changes);
+                let _ = up_next_req_tx.send((self.up_next.last_request, changes));
             }
 
             terminal.draw(|f| self.render(f))?;
@@ -571,24 +527,23 @@ impl App {
         // Save where playback stopped and any unsent edits, without
         // hanging on a slow network.
         self.save_progress();
+        // With no more to come, the Up Next worker ends once it has sent all
+        // the edits.
+        let changes = std::mem::take(&mut self.up_next.changes);
+        let _ = up_next_req_tx.send((self.up_next.last_request, changes));
+        drop(up_next_req_tx);
         // Sending a save or archive again does no harm, so include those on
         // their way.
         saver.abort();
         archiver.abort();
         let updates = self.unfinished_saves();
-        let changes = std::mem::take(&mut self.up_next_changes);
         let saves = futures::future::join_all(updates.iter().map(|u| send_progress(&client, u)));
-        let up_next = async {
-            for change in &changes {
-                let _ = client.update_up_next(change).await;
-            }
-        };
         let archives = async {
             for update in self.archive.unconfirmed.iter().chain(&self.archive.unsent) {
                 let _ = send_archive(&client, update).await;
             }
         };
-        let all = futures::future::join3(saves, up_next, archives);
+        let all = futures::future::join3(saves, queuer, archives);
         let _ = tokio::time::timeout(QUIT_SYNC_TIMEOUT, all).await;
         Ok(())
     }
@@ -689,7 +644,7 @@ impl App {
         if self.help.take().is_some() || self.info.take().is_some() {
             return;
         }
-        if self.up_next_screen.take().is_some() {
+        if self.up_next.screen.take().is_some() {
             return;
         }
         if self.new_releases.screen.take().is_some() || self.episode_screen.take().is_some() {
@@ -711,7 +666,7 @@ impl App {
 
     /// Whether the view is the cover grid, of everything or of a folder.
     fn on_grid(&self) -> bool {
-        self.up_next_screen.is_none()
+        self.up_next.screen.is_none()
             && self.new_releases.screen.is_none()
             && self.episode_screen.is_none()
     }
@@ -742,7 +697,7 @@ impl App {
             }
             _ if self.help.is_some() => self.handle_help_key(key),
             _ if self.info.is_some() => self.handle_info_key(key),
-            _ if self.up_next_screen.is_some() => self.handle_up_next_key(key),
+            _ if self.up_next.screen.is_some() => self.handle_up_next_key(key),
             _ if self.new_releases.screen.is_some() => self.handle_new_releases_key(key),
             _ if self.episode_screen.is_some() => self.handle_episode_key(key),
             _ => self.handle_grid_key(key),
@@ -768,7 +723,7 @@ impl App {
         } else if self.info.is_some() {
             self.render_info(f, body);
             self.render_info_footer(f, footer);
-        } else if self.up_next_screen.is_some() {
+        } else if self.up_next.screen.is_some() {
             self.render_up_next(f, body);
             self.render_up_next_footer(f, footer);
         } else if self.new_releases.screen.is_some() {
@@ -786,14 +741,14 @@ impl App {
     fn render_header(&self, f: &mut Frame, area: Rect) {
         let mut spans = vec![" Pocket Casts ".bold().reversed()];
         if let Some((idx, _)) = self.open_folder
-            && self.up_next_screen.is_none()
+            && self.up_next.screen.is_none()
             && self.new_releases.screen.is_none()
         {
             let name = &self.folders[idx].folder.name;
             spans.push(format!(" › {name} ").fg(FOLDER_COLOR).bold());
         }
         match (&self.episode_screen, self.open_folder) {
-            _ if self.up_next_screen.is_some() => {
+            _ if self.up_next.screen.is_some() => {
                 spans.push(" › Up Next ".bold());
             }
             _ if self.new_releases.screen.is_some() => {
