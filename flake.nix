@@ -45,12 +45,6 @@
             zstd
             openssl
             pkg-config
-            sqlite
-            protobuf
-            crun
-            bats
-            xz
-            bzip2
             git
             bc
           ]);
