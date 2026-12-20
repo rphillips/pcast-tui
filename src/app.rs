@@ -10,6 +10,7 @@ mod info;
 mod new_releases;
 mod notes;
 mod playback;
+mod played;
 mod sort;
 #[cfg(test)]
 mod tests;
@@ -40,6 +41,7 @@ use info::{InfoScreen, Notes, NotesLoaded};
 use new_releases::NewReleases;
 use pcast_tui::pocketcasts::{Client, Episode, Folder, Podcast};
 use playback::{NowPlaying, PlayerRequest, ProgressUpdate, progress_worker, send_progress};
+use played::Played;
 use sort::{EpisodeSort, GridSort};
 use up_next::{UpNext, up_next_worker};
 
@@ -119,6 +121,7 @@ pub struct App {
     pending_fetches: Vec<String>,
     new_releases: NewReleases,
     archive: Archive,
+    played: Played,
     up_next: UpNext,
     /// The episode page, shown over the list it was opened from.
     info: Option<InfoScreen>,
@@ -279,6 +282,7 @@ impl App {
             pending_fetches: Vec::new(),
             new_releases: NewReleases::default(),
             archive: Archive::default(),
+            played: Played::default(),
             up_next: UpNext::default(),
             info: None,
             notes: HashMap::new(),
@@ -552,6 +556,7 @@ impl App {
         let state = match loaded.result {
             Ok(mut episodes) => {
                 self.archive.update_fetched(episodes.iter_mut());
+                self.played.update_fetched(episodes.iter_mut());
                 self.update_latest(&loaded.podcast_uuid, &episodes);
                 EpisodeLoad::Loaded(episodes)
             }

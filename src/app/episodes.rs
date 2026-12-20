@@ -94,6 +94,14 @@ impl App {
                     self.set_archived(&podcast, &uuid, !archived);
                 }
             }
+            KeyCode::Char('m') => {
+                let podcast = self.podcasts[screen.podcast].podcast.uuid.clone();
+                if let Some(episode) = self.selected_episode() {
+                    let played = episode.status == PlayingStatus::Played;
+                    let uuid = episode.uuid.clone();
+                    self.set_played(&podcast, &uuid, !played);
+                }
+            }
             KeyCode::Char('r') => {
                 let podcast = screen.podcast;
                 let uuid = &self.podcasts[podcast].podcast.uuid;
@@ -290,18 +298,26 @@ impl App {
             Some(episode) if episode.archived => "unarchive",
             _ => "archive",
         };
+        let played = match self.selected_episode() {
+            Some(episode) if episode.status == PlayingStatus::Played => "unplayed",
+            _ => "played",
+        };
         let full = format!(
-            " ↑↓ move · Enter play selected · i info · n next · e last · x unqueue · a {archive} · Space play/pause current · ←→ skip · [ ] speed · s sort · A {archived} archived · r refresh · u up next · Esc back · q quit "
+            " ↑↓ move · Enter play selected · i info · n next · e last · x unqueue · a {archive} · m {played} · Space play/pause current · ←→ skip · [ ] speed · s sort · A {archived} archived · r refresh · u up next · Esc back · q quit "
         );
         let short = format!(
-            " Enter play · i info · n next · e last · x unqueue · a {archive} · A {archived} archived · u up next · Esc back "
+            " Enter play · i info · n next · e last · x unqueue · a {archive} · m {played} · A {archived} archived · u up next · Esc back "
         );
         let medium = format!(
-            " Enter play · i info · n next · e last · x unqueue · a {archive} · [ ] speed · s sort · A {archived} archived · u up next · Esc back "
+            " Enter play · i info · n next · e last · x unqueue · a {archive} · m {played} · [ ] speed · s sort · A {archived} archived · u up next · Esc back "
         );
-        let brief = format!(" Enter play · i info · n next · e last · x unqueue · a {archive} ");
-        let shorter = format!(" n next · e last · x unqueue · a {archive} ");
-        let (help, help_w) = super::fitting_help(area, &[&full, &medium, &short, &brief, &shorter]);
+        let brief = format!(
+            " Enter play · i info · n next · e last · x unqueue · a {archive} · m {played} "
+        );
+        let shorter = format!(" n next · e last · x unqueue · a {archive} · m {played} ");
+        let shortest = format!(" n next · e last · x unqueue · a {archive} ");
+        let texts: [&str; 6] = [&full, &medium, &short, &brief, &shorter, &shortest];
+        let (help, help_w) = super::fitting_help(area, &texts);
         let [info_area, help_area] =
             Layout::horizontal([Constraint::Fill(1), Constraint::Length(help_w)]).areas(area);
 

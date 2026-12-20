@@ -14,7 +14,7 @@ use pcast_tui::pocketcasts::{Client, Episode};
 
 /// How long a change outranks what a fetched list says, as the server may
 /// have put that together before the change.
-const FRESH: Duration = Duration::from_secs(60);
+pub(super) const FRESH: Duration = Duration::from_secs(60);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct ArchiveUpdate {
@@ -149,12 +149,19 @@ impl App {
         self.select_release(release.as_deref());
     }
 
-    /// What went wrong saving to the user's account, for the footer.
-    pub(super) fn save_warning(&self) -> Option<String> {
+    /// Why an episode couldn't be archived or marked, for the footer.
+    pub(super) fn change_warning(&self) -> Option<String> {
         let archive = self.archive.error.as_ref();
-        let up_next = self.up_next.error.as_ref();
+        let played = self.played.error.as_ref();
         archive
             .map(|err| format!(" ⚠ Archiving failed: {err}"))
+            .or(played.map(|err| format!(" ⚠ {err}")))
+    }
+
+    /// What went wrong saving to the user's account, for the footer.
+    pub(super) fn save_warning(&self) -> Option<String> {
+        let up_next = self.up_next.error.as_ref();
+        self.change_warning()
             .or(up_next.map(|err| format!(" ⚠ Up Next not synced: {err}")))
     }
 }

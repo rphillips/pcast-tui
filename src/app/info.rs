@@ -13,7 +13,7 @@ use ratatui::{
 use super::episodes::{MIN_WIDTH_FOR_DETAILS, fmt_duration, status_icon};
 use super::notes::to_text;
 use super::playback::PlayState;
-use super::{App, EpisodeLoad, render_art};
+use super::{App, render_art};
 use pcast_tui::pocketcasts::{Episode, PlayingStatus, UpNextEpisode};
 
 pub(super) struct InfoScreen {
@@ -70,21 +70,21 @@ impl App {
     /// What the fetched lists say about the episode, with its latest state.
     fn info_episode(&self) -> Option<&Episode> {
         let wanted = &self.info.as_ref()?.episode;
-        let listed = match self.episodes.get(wanted.podcast.as_deref()?) {
-            Some(EpisodeLoad::Loaded(episodes)) => episodes.as_slice(),
-            _ => &[],
-        };
-        let released = self.new_releases.list.iter().flatten();
-        listed
-            .iter()
-            .chain(released.map(|release| &release.episode))
-            .find(|episode| episode.uuid == wanted.uuid)
+        self.listed_episode(wanted.podcast.as_deref()?, &wanted.uuid)
     }
 
     pub(super) fn info_is_archived(&self) -> bool {
         match (self.info_episode(), &self.info) {
             (Some(episode), _) => episode.archived,
             (None, Some(info)) => self.archive.was_archived(&info.episode.uuid),
+            (None, None) => false,
+        }
+    }
+
+    pub(super) fn info_is_played(&self) -> bool {
+        match (self.info_episode(), &self.info) {
+            (Some(episode), _) => episode.status == PlayingStatus::Played,
+            (None, Some(info)) => self.played.was_played(&info.episode.uuid),
             (None, None) => false,
         }
     }
@@ -103,10 +103,16 @@ impl App {
             KeyCode::Char(key @ ('n' | 'e')) => self.up_next_add(episode, key == 'e'),
             KeyCode::Char('x') => self.up_next_drop(&episode.uuid),
             KeyCode::Char('a') => {
-                // Uploaded files have no podcast, and can't be archived.
+                // Uploaded files have no podcast, and can't be archived or marked.
                 if let Some(podcast) = &episode.podcast {
                     let archived = self.info_is_archived();
                     self.set_archived(podcast, &episode.uuid, !archived);
+                }
+            }
+            KeyCode::Char('m') => {
+                if let Some(podcast) = &episode.podcast {
+                    let played = self.info_is_played();
+                    self.set_played(podcast, &episode.uuid, !played);
                 }
             }
             KeyCode::Char('r') => {
@@ -246,7 +252,7 @@ impl App {
                 .and_then(|p| Some(p.duration?.saturating_sub(p.played_up_to))),
         };
         facts.extend(left.map(|left| format!("{} left", fmt_duration(left)).yellow()));
-        if episode.is_some_and(|e| e.status == PlayingStatus::Played) {
+        if self.info_is_played() {
             facts.push(status_icon(PlayingStatus::Played));
             facts.push("played".into());
         }
@@ -296,17 +302,26 @@ impl App {
             true => "unarchive",
             false => "archive",
         };
+        let played = match self.info_is_played() {
+            true => "unplayed",
+            false => "played",
+        };
         let full = format!(
-            " ↑↓ scroll · Enter play this · n next · e last · x unqueue · a {archive} · Space play/pause current · ←→ skip · [ ] speed · Esc back "
+            " ↑↓ scroll · Enter play this · n next · e last · x unqueue · a {archive} · m {played} · Space play/pause current · ←→ skip · [ ] speed · Esc back "
         );
-        let short = format!(" Enter play · n next · e last · x unqueue · a {archive} · Esc back ");
+        let short = format!(
+            " Enter play · n next · e last · x unqueue · a {archive} · m {played} · Esc back "
+        );
+        let shorter =
+            format!(" Enter play · n next · e last · x unqueue · a {archive} · Esc back ");
         // The page already shows the episode, so only warnings need room.
         let warning = self.save_warning();
         let mut room = area;
         if warning.is_none() {
             room.width = room.width.saturating_add(super::INFO_WIDTH);
         }
-        let (help, help_w) = super::fitting_help(room, &[&full, &short, " Enter play · Esc back "]);
+        let (help, help_w) =
+            super::fitting_help(room, &[&full, &short, &shorter, " Enter play · Esc back "]);
         let [info_area, help_area] =
             Layout::horizontal([Constraint::Fill(1), Constraint::Length(help_w)]).areas(area);
         if let Some(warning) = warning {

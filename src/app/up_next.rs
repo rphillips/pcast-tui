@@ -186,14 +186,20 @@ impl App {
         }
         self.up_next_remove(uuid);
         if in_player {
-            let playing = self.stop_now_playing();
-            if let Some(next) = self.up_next_list().first().cloned() {
-                self.prepare_now_playing(&next, playing);
-            }
+            self.leave_current();
         }
         let last = self.up_next_list().len().saturating_sub(1);
         if let Some(screen) = &mut self.up_next.screen {
             screen.selected = screen.selected.min(last);
+        }
+    }
+
+    /// Go on from the episode in the player to the top of the queue, playing
+    /// if it was.
+    pub(super) fn leave_current(&mut self) {
+        let playing = self.stop_now_playing();
+        if let Some(next) = self.up_next_list().first().cloned() {
+            self.prepare_now_playing(&next, playing);
         }
     }
 
@@ -322,14 +328,18 @@ impl App {
                     self.up_next_drop(&uuid);
                 }
             }
-            KeyCode::Char('a') => {
+            KeyCode::Char(key @ ('a' | 'm')) => {
                 let selected = screen.selected;
-                // Uploaded files have no podcast, and can't be archived.
+                // Uploaded files have no podcast, and can't be archived or
+                // marked.
                 if let Some(episode) = self.up_next_list().get(selected)
                     && let Some(podcast) = episode.podcast.clone()
                 {
                     let uuid = episode.uuid.clone();
-                    self.set_archived(&podcast, &uuid, true);
+                    match key {
+                        'a' => self.set_archived(&podcast, &uuid, true),
+                        _ => self.set_played(&podcast, &uuid, true),
+                    }
                 }
             }
             KeyCode::Char('r') => self.up_next.refresh = true,
@@ -456,11 +466,13 @@ impl App {
         let (help, help_w) = super::fitting_help(
             area,
             &[
-                " Shift+↑↓/K J reorder · Enter play selected · i info · x remove · a archive · Space play/pause current · ←→ skip · [ ] speed · r refresh · u/Esc back ",
-                " Shift+↑↓/K J reorder · Enter play · i info · x remove · a archive · Space play/pause · u/Esc back ",
-                " Shift+↑↓ reorder · Enter play · i info · x remove · a archive · u/Esc back ",
-                " Enter play · i info · x remove · a archive · u/Esc back ",
-                " Enter play · i info · x remove · a archive ",
+                " Shift+↑↓/K J reorder · Enter play selected · i info · x remove · a archive · m played · Space play/pause current · ←→ skip · [ ] speed · r refresh · u/Esc back ",
+                " Shift+↑↓/K J reorder · Enter play · i info · x remove · a archive · m played · Space play/pause · u/Esc back ",
+                " Shift+↑↓/K J reorder · Enter play · i info · x remove · a archive · m played · u/Esc back ",
+                " Shift+↑↓ reorder · Enter play · i info · x remove · a archive · m played · u/Esc back ",
+                " Enter play · i info · x remove · a archive · m played · u/Esc back ",
+                " Enter play · i info · x remove · a archive · m played ",
+                " Enter play · x remove · a archive · m played ",
                 " Enter play · x remove · a archive ",
             ],
         );
@@ -472,8 +484,7 @@ impl App {
             .screen
             .as_ref()
             .and_then(|s| self.up_next_list().get(s.selected));
-        if let Some(err) = &self.archive.error {
-            let warning = format!(" ⚠ Archiving failed: {err}");
+        if let Some(warning) = self.change_warning() {
             f.render_widget(Line::from(warning.red()), info_area);
         } else if let Some(ep) = selected {
             let title = ep.title.as_deref().unwrap_or("Untitled episode");

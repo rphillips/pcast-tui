@@ -183,6 +183,7 @@ Press `?` in the app to see the keys for the current view.
 | `x` | Remove the episode from Up Next |
 | `Shift`+`↑` `↓`, or `K` `J` | Reorder Up Next |
 | `a` | Archive the episode, which also removes it from Up Next. In a podcast's episode list or on an episode's page, unarchives an archived one |
+| `m` | Mark the episode as played, which also removes it from Up Next, or a played one as unplayed |
 | `s` | Sort by the next order. Podcasts: your Pocket Casts order, name, latest episode, date added. Episodes: newest first, oldest first, longest first, title (New Releases: podcast) |
 | `S` | Reverse the sort order |
 | `A` | Show or hide archived episodes |

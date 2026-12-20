@@ -13,6 +13,7 @@ use ratatui::{
 };
 
 use super::App;
+use pcast_tui::pocketcasts::PlayingStatus;
 
 /// Scroll position, and how far it can go as of the last render.
 #[derive(Default)]
@@ -36,8 +37,18 @@ const QUEUE: Shortcut = ("n or e", "Add to Up Next, to play next or at the end")
 const UNQUEUE: Shortcut = ("x", "Remove from Up Next");
 const ARCHIVE: Shortcut = ("a", "Archive the episode");
 const UNARCHIVE: Shortcut = ("a", "Unarchive the episode");
+const PLAYED: Shortcut = ("m", "Mark the episode as played");
+const UNPLAYED: Shortcut = ("m", "Mark the episode as unplayed");
 const SORT: Shortcut = ("s or S", "Change the sort order, or reverse it");
 const REFRESH: Shortcut = ("r", "Refresh");
+
+/// What `m` does for an episode.
+fn played_key(is_played: bool) -> Shortcut {
+    match is_played {
+        true => UNPLAYED,
+        false => PLAYED,
+    }
+}
 
 impl App {
     pub(super) fn toggle_help(&mut self) {
@@ -71,16 +82,21 @@ impl App {
                 QUEUE,
                 UNQUEUE,
                 archive,
+                played_key(self.info_is_played()),
                 ("r", "Retry loading the show notes"),
             ];
             ("Episode", keys)
         } else if self.up_next.screen.is_some() {
             let reorder = ("Shift+↑ ↓ or K J", "Move the episode up or down");
-            let keys = vec![MOVE, PAGE, PLAY, INFO, reorder, UNQUEUE, ARCHIVE, REFRESH];
+            let keys = vec![
+                MOVE, PAGE, PLAY, INFO, reorder, UNQUEUE, ARCHIVE, PLAYED, REFRESH,
+            ];
             ("Up Next", keys)
         } else if self.new_releases.screen.is_some() {
+            let status = self.selected_release().map(|r| r.episode.status);
+            let played = played_key(status == Some(PlayingStatus::Played));
             let keys = vec![
-                MOVE, PAGE, PLAY, INFO, QUEUE, UNQUEUE, ARCHIVE, SORT, REFRESH,
+                MOVE, PAGE, PLAY, INFO, QUEUE, UNQUEUE, ARCHIVE, played, SORT, REFRESH,
             ];
             ("New Releases", keys)
         } else if let Some(screen) = &self.episode_screen {
@@ -88,12 +104,14 @@ impl App {
                 Some(episode) if episode.archived => UNARCHIVE,
                 _ => ARCHIVE,
             };
+            let status = self.selected_episode().map(|e| e.status);
+            let played = played_key(status == Some(PlayingStatus::Played));
             let archived = match screen.show_archived {
                 true => ("A", "Hide archived episodes"),
                 false => ("A", "Show archived episodes"),
             };
             let keys = vec![
-                MOVE, PAGE, PLAY, INFO, QUEUE, UNQUEUE, archive, archived, SORT, REFRESH,
+                MOVE, PAGE, PLAY, INFO, QUEUE, UNQUEUE, archive, played, archived, SORT, REFRESH,
             ];
             ("Episodes", keys)
         } else {
@@ -149,7 +167,12 @@ impl App {
 
     pub(super) fn render_help(&mut self, f: &mut Frame, area: Rect) {
         let (view, keys) = self.view_shortcuts();
-        let sections = [(view, keys), ("Anywhere", self.general_shortcuts())];
+        let title = vec![
+            " Keyboard shortcuts ".bold().white(),
+            format!("· {view} ").dark_gray(),
+        ];
+        // The first needs no heading, as the title names the view.
+        let sections = [("", keys), ("Anywhere", self.general_shortcuts())];
         let key_w = sections
             .iter()
             .flat_map(|(_, keys)| keys)
@@ -158,7 +181,9 @@ impl App {
             .unwrap_or_default();
         let mut lines = Vec::new();
         for (name, keys) in sections {
-            lines.push(Line::from(name.to_string().bold()));
+            if !name.is_empty() {
+                lines.push(Line::from(name.bold()));
+            }
             for (key, action) in keys {
                 lines.push(Line::from(vec![
                     format!("  {key:<key_w$}  ").yellow(),
@@ -184,7 +209,7 @@ impl App {
             .border_type(BorderType::Rounded)
             .border_style(Style::new().dark_gray())
             .padding(Padding::horizontal(1))
-            .title(" Keyboard shortcuts ".bold().white());
+            .title(title);
         help.page = usize::from(block.inner(area).height);
         help.last = lines.len().saturating_sub(help.page);
         help.offset = help.offset.min(help.last);
