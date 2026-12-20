@@ -263,6 +263,7 @@ fn quitting_saves_what_is_not_confirmed() {
         position,
         duration: 100,
         status: PlayingStatus::InProgress,
+        undo: None,
     };
     // Three on their way, of which the first is confirmed, and one to send.
     app.progress_unconfirmed

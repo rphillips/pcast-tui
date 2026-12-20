@@ -17,7 +17,7 @@ use super::App;
 use super::episodes::{episode_info, episode_row, episode_table};
 use super::playback::up_next_episode;
 use super::sort::EpisodeSort;
-use pcast_tui::pocketcasts::NewRelease;
+use pcast_tui::pocketcasts::{NewRelease, PlayingStatus};
 
 #[derive(Default)]
 pub(super) struct NewReleases {
@@ -105,6 +105,8 @@ impl App {
         self.new_releases.error = None;
         self.archive
             .update_fetched(list.iter_mut().map(|release| &mut release.episode));
+        self.played
+            .update_fetched(list.iter_mut().map(|release| &mut release.episode));
         for release in &list {
             self.update_latest(&release.podcast_uuid, [&release.episode]);
         }
@@ -150,6 +152,10 @@ impl App {
             KeyCode::Char('x') => self.up_next_drop(&release.episode.uuid),
             KeyCode::Char('a') => {
                 self.set_archived(&release.podcast_uuid, &release.episode.uuid, true);
+            }
+            KeyCode::Char('m') => {
+                let played = release.episode.status == PlayingStatus::Played;
+                self.set_played(&release.podcast_uuid, &release.episode.uuid, !played);
             }
             _ => {}
         }
@@ -230,16 +236,25 @@ impl App {
     }
 
     pub(super) fn render_new_releases_footer(&self, f: &mut Frame, area: Rect) {
-        let (help, help_w) = super::fitting_help(
-            area,
-            &[
-                " ↑↓ move · Enter play selected · i info · n next · e last · x unqueue · a archive · Space play/pause current · ←→ skip · [ ] speed · s sort · r refresh · u up next · Esc back · q quit ",
-                " Enter play · i info · n next · e last · x unqueue · a archive · [ ] speed · s sort · r refresh · u up next · Esc back ",
-                " Enter play · i info · n next · e last · x unqueue · a archive · r refresh · u up next · Esc back ",
-                " Enter play · i info · n next · e last · x unqueue · a archive ",
-                " n next · e last · x unqueue · a archive ",
-            ],
-        );
+        let played = match self.selected_release() {
+            Some(release) if release.episode.status == PlayingStatus::Played => "unplayed",
+            _ => "played",
+        };
+        let hints = [
+            format!(
+                " ↑↓ move · Enter play selected · i info · n next · e last · x unqueue · a archive · m {played} · Space play/pause current · ←→ skip · [ ] speed · s sort · r refresh · u up next · Esc back · q quit "
+            ),
+            format!(
+                " Enter play · i info · n next · e last · x unqueue · a archive · m {played} · [ ] speed · s sort · r refresh · u up next · Esc back "
+            ),
+            format!(
+                " Enter play · i info · n next · e last · x unqueue · a archive · m {played} · r refresh · u up next · Esc back "
+            ),
+            format!(" Enter play · i info · n next · e last · x unqueue · a archive · m {played} "),
+            format!(" n next · e last · x unqueue · a archive · m {played} "),
+            " n next · e last · x unqueue · a archive ".into(),
+        ];
+        let (help, help_w) = super::fitting_help(area, &hints.each_ref().map(String::as_str));
         let [info_area, help_area] =
             Layout::horizontal([Constraint::Fill(1), Constraint::Length(help_w)]).areas(area);
         let info: Vec<Span> = match (self.save_warning(), self.selected_release()) {

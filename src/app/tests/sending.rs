@@ -237,6 +237,7 @@ async fn progress_is_sent_in_order() {
             position,
             duration: 3600,
             status,
+            undo: None,
         };
         updates.send(update).unwrap();
     }

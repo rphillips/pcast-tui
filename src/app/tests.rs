@@ -8,6 +8,7 @@ mod help;
 mod info;
 mod new_releases;
 mod playback;
+mod played;
 mod sending;
 mod sort;
 mod up_next;
@@ -243,4 +244,24 @@ fn shows_episode_art(app: &mut App, width: u16) -> bool {
     let screen = draw(app, width, 30);
     let cells = screen.backend().buffer().content.iter();
     cells.filter(|cell| cell.bg == Color::Rgb(1, 2, 3)).count() > 100
+}
+
+/// As the run loop does: hand over the progress waiting to be saved.
+fn send_saves(app: &mut App) -> Vec<(String, String, u64, u64, PlayingStatus)> {
+    let updates = std::mem::take(&mut app.progress_updates);
+    app.progress_unconfirmed.extend(updates.iter().cloned());
+    updates
+        .into_iter()
+        .map(|u| {
+            let ProgressUpdate {
+                podcast_uuid,
+                episode_uuid,
+                position,
+                duration,
+                status,
+                ..
+            } = u;
+            (podcast_uuid, episode_uuid, position, duration, status)
+        })
+        .collect()
 }

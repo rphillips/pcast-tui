@@ -55,6 +55,9 @@ pub(super) struct ProgressUpdate {
     pub position: u64,
     pub duration: u64,
     pub status: PlayingStatus,
+    /// If the user set this rather than playback: the status and position to
+    /// go back to if it can't be saved.
+    pub undo: Option<(PlayingStatus, u64)>,
 }
 
 pub(super) async fn send_progress(client: &Client, update: &ProgressUpdate) -> Result<(), String> {
@@ -429,42 +432,15 @@ impl App {
         np.last_synced = np.position;
         np.finish_saved = status == PlayingStatus::Played;
 
-        let listed = match self.episodes.get_mut(&np.podcast_uuid) {
-            Some(EpisodeLoad::Loaded(episodes)) => episodes.as_mut_slice(),
-            _ => &mut [],
-        };
-        let released = self.new_releases.list.iter_mut().flatten();
-        for ep in listed
-            .iter_mut()
-            .chain(released.map(|release| &mut release.episode))
-            .filter(|ep| ep.uuid == np.episode_uuid)
-        {
-            ep.status = status;
-            ep.played_up_to = if status == PlayingStatus::Played {
-                0
-            } else {
-                position
-            };
-        }
-
-        if let Some(progress) = self.up_next.progress.get_mut(&np.episode_uuid) {
-            progress.played_up_to = if status == PlayingStatus::Played {
-                0
-            } else {
-                position
-            };
-        }
-
         let update = ProgressUpdate {
             episode_uuid: np.episode_uuid.clone(),
             podcast_uuid: np.podcast_uuid.clone(),
             position,
             duration: np.duration.unwrap_or(0),
             status,
+            undo: None,
         };
-        if let Some(podcast) = self.podcast_by_latest(&update.podcast_uuid, &update.episode_uuid) {
-            podcast.set_latest_status(status);
-        }
+        self.show_progress_as(&update.podcast_uuid, &update.episode_uuid, status, position);
         self.progress_updates.push(update);
     }
 
@@ -481,8 +457,14 @@ impl App {
 
     /// The result of the oldest save that was still waiting for one.
     pub(super) fn apply_sync_result(&mut self, result: Result<(), String>) {
-        self.progress_unconfirmed.pop_front();
-        self.sync_error = result.err();
+        let update = self.progress_unconfirmed.pop_front();
+        match update
+            .as_ref()
+            .and_then(|update| update.undo.zip(Some(update)))
+        {
+            Some((undo, mark)) => self.apply_mark_result(mark, undo, result),
+            None => self.sync_error = result.err(),
+        }
     }
 
     /// The current episode's uuid, whether or not it's playing yet.
