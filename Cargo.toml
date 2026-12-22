@@ -22,7 +22,7 @@ serde = { version = "1.0.230", features = ["derive"] }
 serde-saphyr = { version = "3.1.0", default-features = false, features = ["deserialize"] }
 serde_json = "1.0.157"
 thiserror = "2.0.21"
-tokio = { version = "1.54.2", features = ["macros", "rt-multi-thread", "fs", "sync", "process", "net", "io-util", "time"] }
+tokio = { version = "1.55.0", features = ["macros", "rt-multi-thread", "fs", "sync", "process", "net", "io-util", "time"] }
 
 # For the native audio backend, which the static (musl) builds leave out.
 # Keep these conditions in step with those in src/player/mod.rs.
