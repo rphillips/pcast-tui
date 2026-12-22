@@ -11,6 +11,8 @@ affiliated with Pocket Casts.
 
 ![Episodes of a podcast, sorted oldest first, next to its cover art](contrib/screenshots/screenshot2.png)
 
+![New Releases](contrib/screenshots/screenshot3.png)
+
 ## Supported targets
 
 | Target | Platform | Release binary | `--audio mpv` | `--audio native` | Native output |
