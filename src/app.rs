@@ -2,6 +2,7 @@
 //! a per-podcast episode list, and the Up Next queue.
 
 mod archive;
+mod dates;
 mod episode_art;
 mod episodes;
 mod grid;
@@ -34,6 +35,7 @@ use tokio::task::JoinHandle;
 use crate::artwork::{Cover, FOLDER_COVERS, Job, Loaded, Target};
 use crate::player::{self, AudioBackend, BackendKind, PlayerEvent, Speed};
 use archive::{Archive, archive_worker, send_archive};
+use dates::Calendar;
 use episode_art::{ArtFetch, EpisodeArt};
 use grid::Cursor;
 use help::HelpScreen;
@@ -122,6 +124,8 @@ pub struct App {
     new_releases: NewReleases,
     archive: Archive,
     played: Played,
+    /// The time zone and clock that dates are shown for.
+    calendar: Calendar,
     up_next: UpNext,
     /// The episode page, shown over the list it was opened from.
     info: Option<InfoScreen>,
@@ -283,6 +287,7 @@ impl App {
             new_releases: NewReleases::default(),
             archive: Archive::default(),
             played: Played::default(),
+            calendar: Calendar::default(),
             up_next: UpNext::default(),
             info: None,
             notes: HashMap::new(),

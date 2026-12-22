@@ -236,7 +236,7 @@ impl App {
         };
         let mut facts: Vec<Span> = Vec::new();
         if let Some(published) = &info.episode.published {
-            facts.push(published.get(..10).unwrap_or(published).to_string().into());
+            facts.push(self.calendar.date(published).into());
         }
         let episode = self.info_episode();
         let progress = self.up_next.progress.get(&info.episode.uuid);
