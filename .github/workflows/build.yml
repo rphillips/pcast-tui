@@ -4,7 +4,7 @@
 #   - static musl Linux binaries for x86_64 and aarch64 (cross-compiled with
 #     cargo-zigbuild, so no target C toolchain is needed for aws-lc-sys)
 #   - a Windows x86_64 binary with the C runtime linked statically
-#   - a macOS binary for Apple silicon
+#   - a macOS binary for Apple silicon (turned off for now: see the job)
 #
 # Every run uploads the binaries as workflow artifacts. Pushing a `v*` tag
 # also attaches them to the GitHub release for that tag, creating it unless
@@ -115,6 +115,9 @@ jobs:
 
   macos:
     name: aarch64-apple-darwin
+    # Turned off for now. To bring it back, remove `if: false` and add `macos`
+    # to the `needs` of the release job.
+    if: false
     runs-on: macos-latest
     env:
       TARGET: aarch64-apple-darwin
@@ -150,7 +153,7 @@ jobs:
 
   release:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [linux-musl, windows, macos]
+    needs: [linux-musl, windows]
     runs-on: ubuntu-latest
     permissions:
       contents: write
