@@ -13,6 +13,7 @@ mod sending;
 mod sort;
 mod up_next;
 
+use super::dates::Calendar;
 use super::episode_art::ArtFetched;
 use super::playback::PlayState;
 use super::up_next::{UpNextState, UpNextSynced};
@@ -68,7 +69,10 @@ fn library() -> App {
         podcast(4, "missing", 4),
     ];
     let folders = vec![folder("news", "News", 1), folder("empty", "Empty", 3)];
-    App::new(podcasts, folders, size())
+    let mut app = App::new(podcasts, folders, size());
+    // Noon on 19 December 2026, in UTC: the same on every machine.
+    app.calendar = Calendar::fixed("2026-12-19T12:00:00Z", jiff::tz::TimeZone::UTC);
+    app
 }
 
 fn draw(app: &mut App, w: u16, h: u16) -> Terminal<TestBackend> {

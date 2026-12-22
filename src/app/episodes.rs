@@ -272,7 +272,9 @@ impl App {
             .into_iter()
             .map(|ep| {
                 let playing = playing == Some(ep.uuid.as_str());
-                episode_row(ep, None, playing, self.up_next_position(&ep.uuid))
+                let date = ep.published.as_deref().map(|p| self.calendar.date(p));
+                let queued = self.up_next_position(&ep.uuid);
+                episode_row(ep, date.unwrap_or_default(), None, playing, queued)
             })
             .collect();
         let table = episode_table(rows, false);
@@ -378,19 +380,16 @@ pub(super) fn status_icon(status: PlayingStatus) -> Span<'static> {
     }
 }
 
-/// `queued` is the episode's place in Up Next, where 0 is the current one.
-/// Lists of more than one podcast show which it is.
+/// `date` is when it was published, as shown. `queued` is the episode's place
+/// in Up Next, where 0 is the current one. Lists of more than one podcast show
+/// which it is.
 pub(super) fn episode_row<'a>(
     ep: &'a Episode,
+    date: String,
     podcast: Option<&'a str>,
     playing: bool,
     queued: Option<usize>,
 ) -> Row<'a> {
-    let date = ep
-        .published
-        .as_deref()
-        .map(|p| p.get(..10).unwrap_or(p))
-        .unwrap_or("");
     let length = match (ep.remaining(), ep.duration) {
         (Some(left), _) => format!("{} left", fmt_duration(left)),
         (None, Some(d)) => fmt_duration(d),

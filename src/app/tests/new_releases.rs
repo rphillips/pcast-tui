@@ -102,3 +102,25 @@ fn new_releases_open_over_other_screens() {
     press(&mut app, KeyCode::Char('N'));
     assert!(app.new_releases.screen.is_none() && app.episode_screen.is_some());
 }
+
+#[test]
+fn recent_releases_are_dated_from_today() {
+    let mut app = library();
+    press(&mut app, KeyCode::Char('N'));
+    let mut list = releases();
+    list[1].episode.published = Some("2026-12-10T00:00:00Z".into());
+    app.apply_new_releases(Ok(list));
+    let screen = format!("{}", draw(&mut app, 120, 24).backend());
+    assert!(screen.contains("yesterday"), "{screen}");
+    assert!(screen.contains("2026-12-10"), "{screen}");
+
+    // Episode lists keep the date.
+    press(&mut app, KeyCode::Char('N'));
+    press(&mut app, KeyCode::Enter);
+    app.apply_episodes(loaded(0));
+    let screen = format!("{}", draw(&mut app, 120, 24).backend());
+    assert!(
+        screen.contains("2026-12-10") && !screen.contains("days ago"),
+        "{screen}"
+    );
+}

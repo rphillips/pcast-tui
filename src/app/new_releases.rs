@@ -209,8 +209,11 @@ impl App {
             .iter()
             .map(|release| {
                 let uuid = release.episode.uuid.as_str();
+                let published = release.episode.published.as_deref();
+                let date = published.map(|p| self.calendar.relative(p));
                 episode_row(
                     &release.episode,
+                    date.unwrap_or_default(),
                     Some(&release.podcast_title),
                     playing == Some(uuid),
                     self.up_next_position(uuid),

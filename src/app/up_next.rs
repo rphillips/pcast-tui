@@ -410,16 +410,12 @@ impl App {
                     .and_then(|uuid| self.podcast_index.get(uuid))
                     .map(|&p| self.podcasts[p].podcast.title.as_str())
                     .unwrap_or("—");
-                let date = ep
-                    .published
-                    .as_deref()
-                    .map(|p| p.get(..10).unwrap_or(p))
-                    .unwrap_or("");
+                let date = ep.published.as_deref().map(|p| self.calendar.date(p));
                 let row = Row::new([
                     Cell::from(marker),
                     Cell::from(podcast.to_string()).style(Style::new().dark_gray()),
                     Cell::from(ep.title.clone().unwrap_or_default()),
-                    Cell::from(date.to_string()).style(Style::new().dark_gray()),
+                    Cell::from(date.unwrap_or_default()).style(Style::new().dark_gray()),
                 ]);
                 if i == 0 {
                     row.style(Style::new().add_modifier(Modifier::BOLD))
