@@ -340,7 +340,8 @@ pub(super) fn episode_table(rows: Vec<Row>, with_podcast: bool) -> Table {
         Constraint::Length(1),
         Constraint::Length(1),
         Constraint::Length(4),
-        Constraint::Length(10),
+        // Lists of several podcasts (New Releases) say "23 hours ago".
+        Constraint::Length(if with_podcast { 12 } else { 10 }),
         Constraint::Fill(1),
         Constraint::Length(11),
     ];

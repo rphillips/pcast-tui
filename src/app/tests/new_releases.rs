@@ -108,9 +108,13 @@ fn recent_releases_are_dated_from_today() {
     let mut app = library();
     press(&mut app, KeyCode::Char('N'));
     let mut list = releases();
+    list.push(list[0].clone());
+    list[2].episode.uuid = "r3".into();
+    list[2].episode.published = Some("2026-12-19T06:00:00Z".into());
     list[1].episode.published = Some("2026-12-10T00:00:00Z".into());
     app.apply_new_releases(Ok(list));
     let screen = format!("{}", draw(&mut app, 120, 24).backend());
+    assert!(screen.contains("6 hours ago"), "{screen}");
     assert!(screen.contains("yesterday"), "{screen}");
     assert!(screen.contains("2026-12-10"), "{screen}");
 

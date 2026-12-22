@@ -8,6 +8,9 @@ use jiff::{Timestamp, Unit};
 /// Days for which a date is shown as "N days ago".
 const RECENT_DAYS: i32 = 7;
 
+/// Seconds for which the time since is shown instead of a date.
+const RECENT_SECS: i64 = 24 * 60 * 60;
+
 /// The time zone, and the time, that dates are shown for.
 pub(super) struct Calendar {
     zone: TimeZone,
@@ -43,13 +46,24 @@ impl Calendar {
         }
     }
 
-    /// "today", "yesterday" or "3 days ago" in the last week, and the date
+    /// The time since in the last day ("just now", "25 min ago", "6 hours
+    /// ago"), "yesterday" or "3 days ago" in the last week, and the date
     /// before that.
     pub fn relative(&self, published: &str) -> String {
-        let Some(date) = self.local_date(published) else {
+        let Ok(timestamp) = published.parse::<Timestamp>() else {
             return self.date(published);
         };
         let now = self.now.unwrap_or_else(Timestamp::now);
+        let secs = now.as_second() - timestamp.as_second();
+        if (0..RECENT_SECS).contains(&secs) {
+            return match (secs / 3600, secs / 60) {
+                (0, 0) => "just now".into(),
+                (0, minutes) => format!("{minutes} min ago"),
+                (1, _) => "1 hour ago".into(),
+                (hours, _) => format!("{hours} hours ago"),
+            };
+        }
+        let date = self.zone.to_datetime(timestamp).date();
         let today = self.zone.to_datetime(now).date();
         match date.until((Unit::Day, today)).map(|span| span.get_days()) {
             Ok(0) => "today".into(),
@@ -88,13 +102,19 @@ mod tests {
         // 7:30 pm on the 18th in California.
         let calendar = Calendar::fixed("2026-12-19T03:30:00Z", TimeZone::fixed(offset(-8)));
         let relative = |published| calendar.relative(published);
-        assert_eq!(relative("2026-12-19T01:00:00Z"), "today");
-        assert_eq!(relative("2026-12-18T08:30:00Z"), "today");
-        assert_eq!(relative("2026-12-18T07:30:00Z"), "yesterday");
+        assert_eq!(relative("2026-12-19T03:29:30Z"), "just now");
+        assert_eq!(relative("2026-12-19T03:05:00Z"), "25 min ago");
+        assert_eq!(relative("2026-12-19T02:29:00Z"), "1 hour ago");
+        assert_eq!(relative("2026-12-18T21:00:00Z"), "6 hours ago");
+        assert_eq!(relative("2026-12-18T03:31:00Z"), "23 hours ago");
+        // Over a day ago, by the calendar.
+        assert_eq!(relative("2026-12-18T03:30:00Z"), "yesterday");
+        assert_eq!(relative("2026-12-17T12:00:00Z"), "yesterday");
         assert_eq!(relative("2026-12-16T12:00:00Z"), "2 days ago");
         assert_eq!(relative("2026-12-12T12:00:00Z"), "6 days ago");
         assert_eq!(relative("2026-12-11T12:00:00Z"), "2026-12-11");
         // Clocks disagree.
+        assert_eq!(relative("2026-12-19T03:40:00Z"), "today");
         assert_eq!(relative("2026-12-20T12:00:00Z"), "2026-12-20");
         assert_eq!(relative("unknown"), "unknown");
     }
