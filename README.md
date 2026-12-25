@@ -135,6 +135,14 @@ pcast-tui --audio native   # play with the built-in backend
 Cover art looks best in a terminal with kitty, Sixel or iTerm2 graphics. Others
 get a rougher version drawn with block characters.
 
+### Tested terminals
+
+I've tested pcast-tui in these terminals on macOS and Linux, and they work:
+
+- [Ghostty](https://ghostty.org)
+- [tmux](https://github.com/tmux/tmux) inside Ghostty
+- [WezTerm](https://wezterm.org)
+
 ### New episodes
 
 A cyan dot on a podcast's cover means that you haven't started, played or
